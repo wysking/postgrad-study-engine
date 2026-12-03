@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "controller_version": "adaptive-new-limit-v1",
+  "enabled": true,
+  "target_deck": "ExamVocab::Core",
+  "target_minutes_per_day": 10.0,
+  "min_new_per_day": 0,
+  "max_new_per_day": 15,
+  "max_daily_step": 3,
+  "rolling_active_days": 3,
+  "default_sec_per_review_card": 20.0,
+  "default_sec_per_new_card": 40.0,
+  "emergency_again_rate": 0.25,
+  "emergency_eff_again_rate": 0.22,
+  "emergency_due_reviews": 35,
+  "heavy_eff_again_rate": 0.16,
+  "moderate_eff_again_rate": 0.10,
+  "smooth_eff_again_rate": 0.06,
+  "red_flag_cap_threshold": 5,
+  "red_flag_cap_new_per_day": 5
+}
