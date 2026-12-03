@@ -109,12 +109,43 @@ Both tracks write to the exact same private Git Vault (`Schema 1.0`), so you can
 
 ---
 
+## 🔁 Closed-Loop AnkiDroid + FSRS Vocabulary Engine (AI Pre-Fill + Adaptive Load)
+
+Fixed daily new-card quotas plus inventing mnemonics from scratch quickly hit the classic Day 7–14 FSRS review wall. The bundled **AnkiWeb cloud loop** lets **FSRS own review intervals**, a **closed-loop controller own daily new-card intake**, and your **AI tutor pre-fill personalized mnemonics before you ever see the card**:
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🧠 AI Pre-Fill &amp; Red-Flag Rewrite Studio</h3>
+      <p><b><code>anki_vocab_studio.py</code> · Pre-fill unseen cards + Red-Flag loop</b></p>
+      <ul>
+        <li><b>Flip the workflow</b>: AI pre-fills upcoming <b>unseen cards (<code>reps = 0</code>)</b> in your own style so daily sessions stay frictionless</li>
+        <li>Spot an awkward hook? Tap <b>Red Flag (<code>flag:1</code>)</b> (plus Bury to skip for today); the next pass rewrites it and clears the flag automatically</li>
+        <li><b>Hard privacy guard</b>: 1-day ephemeral private artifact export + gzipped base64 env-var patch — private mnemonics <b>never enter Git history</b>, and unflagged user hooks are never overwritten</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>📈 Nightly Closed-Loop Adaptive Load Controller</h3>
+      <p><b><code>anki_adaptive.py</code> · <code>adaptive-new-limit-v1</code> feedback loop</b></p>
+      <ul>
+        <li>Reads your rolling 3-active-day <b>measured per-card pacing, blended Again rate, tomorrow's known due queue &amp; red-flag count</b> to tune tomorrow's new-card cap within <code>[0, 15]</code></li>
+        <li>Smooth <code>±3/day</code> anti-jitter slew limit during normal study, plus an <b>instant 0-card emergency brake</b> whenever Again rate spikes or due queues saturate your daily budget</li>
+        <li><b>Hard safety guard</b>: updates only per-deck <code>newLimit</code> via incremental sync (<b>refuses <code>full_upload</code> unconditionally</b>, never alters FSRS weights); same-day idempotent and non-blocking on upload errors</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+👉 [**Explore the AnkiWeb Closed-Loop Toolkit & Setup Guide →**](integrations/ankiweb-sync/)
+
+---
+
 ## 🧩 Why It Beats Chat History & Traditional Flashcards
 
 | Dimension | Ordinary AI Chat Threads | Traditional Flashcards (Anki) | Postgrad Study Engine |
 | :--- | :--- | :--- | :--- |
 | **Long-term Memory** | Lost across scattered threads | Isolated cards with no derivation history | Append-only Git ledger + auto-updated `learner_context.md` |
-| **Capture Friction** | Manual notes break study flow | High card-creation overhead for proofs | Frictionless `save_study_record` preserving hint sequences & fixes |
+| **Capture & Deck Friction** | Manual notes break study flow | Manual mnemonic fatigue & fixed daily overload | Frictionless `save_study_record` + **AI pre-fill + adaptive daily cap** |
 | **Spaced Repetition** | None—review only what you remember | Self-graded buttons ignore hints vs. solo work | Separates **solo solves** from **assisted fixes** with half-life / **FSRS** |
 | **Data Ownership** | Locked inside one vendor's chat UI | Siloed local deck database | **Public Core + Private Git Vault** in plain JSON/Markdown |
 
@@ -125,6 +156,7 @@ Both tracks write to the exact same private Git Vault (`Schema 1.0`), so you can
 | Topic | Links |
 | :--- | :--- |
 | **Dual AI Setup (Gemini / ChatGPT)** | [Dual AI Integration Guide](docs/AI_INTEGRATIONS.md#english-dual-ai-integration-guide) · [Google-Native Bridge Package](integrations/google-native-bridge/) |
+| **AnkiDroid + FSRS Closed-Loop Vocab** | [AnkiWeb Sync, Adaptive Load Controller & AI Pre-Fill Studio](integrations/ankiweb-sync/) |
 | **Architecture & Getting Started** | [Architecture & FAQ](docs/ARCHITECTURE_OVERVIEW.md#english-technical-overview) · [First-Time Setup](docs/GETTING_STARTED.md) · [Everyday Learning & Review](docs/EVERYDAY_LEARNING.md#english-setup-guide) |
 | **Forgetting Curves, FSRS & Scheduler** | [Learning Models & FSRS](docs/LEARNING_MODELS.md) · [Global Constrained Scheduler](docs/GLOBAL_SCHEDULER.md) · [v0.5.0 Calibration Report](docs/CALIBRATION_REPORT_0_5_0.md) |
 | **Contracts & Community** | [Data Contracts](docs/DATA_CONTRACTS.md) · [Mobile Requests](docs/MOBILE_REQUESTS.md) · [Contributing Guide](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) |

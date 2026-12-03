@@ -109,12 +109,43 @@ python -m scripts.study demo --vault ../study-demo
 
 ---
 
+## 🔁 AnkiDroid + FSRS 词汇全自动闭环（AI 预填助记 + 动态控量）
+
+不想被“固定每天 25 个新词 + 边背边词穷憋助记”逼到撞墙？仓库内置完整的 **AnkiWeb 无电脑云端闭环套件**，让 **FSRS 管复习间隔、闭环控制器管每日新卡进水阀、AI 提前预填你的专属助记**：
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🧠 AI 预填助记 &amp; 红旗重写工坊</h3>
+      <p><b><code>anki_vocab_studio.py</code> · 提前预写未见新卡 + 红旗定向重写</b></p>
+      <ul>
+        <li><b>反过来用</b>：AI 按你已有的联想/谐音/梗风格提前批量预填<b>未见新卡（<code>reps = 0</code>）</b>，你背词只需顺滑过</li>
+        <li>遇到别扭的词顺手点<b>红旗（<code>flag:1</code>）</b>（可加「搁置卡片」当天先跳过），下次增量写回自动重写并消旗</li>
+        <li><b>硬隐私边界</b>：仅通过 1 天自动销毁的私有 Artifact 导出与环境变量压缩补丁回写，私人助记<b>绝不进 Git 历史</b>，绝不覆盖你已学/未标红旗的老钩子</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>📈 夜间全自动动态控量闭环</h3>
+      <p><b><code>anki_adaptive.py</code> · <code>adaptive-new-limit-v1</code> 反馈控制器</b></p>
+      <ul>
+        <li>每晚自动读取近 3 个活跃日<b>实测单卡/新卡耗时、混合重来率、明日已知到期队列与红旗数</b>，按舒适日均预算在 <code>[0, 15]</code> 间自动微调次日新卡上限</li>
+        <li>平时单日变化限制 <code>±3</code> 防抖动；一旦重来率飙升或到期队列饱和，触发<b>过载熔断一步归 0</b> 给你一整天消化旧债</li>
+        <li><b>硬安全底线</b>：仅增量同步改单牌组 <code>newLimit</code>，<b>严禁 <code>full_upload</code></b>，绝不改动 FSRS 权重；单日幂等防重复步进，写回异常绝不阻塞学习记录入库</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+👉 [**查看 AnkiWeb 闭环三件套源码与接入指南 →**](integrations/ankiweb-sync/)
+
+---
+
 ## 🧩 为什么它比普通聊天记录和传统闪卡更适合深度学习？
 
 | 维度 | 普通 AI 聊天窗口 | 传统闪卡（Anki） | Postgrad Study Engine |
 | :--- | :--- | :--- | :--- |
 | **长期记忆 (Long-term Memory)** | 散落在几十个窗口，换窗口即失忆 | 只有孤立正反面，无推导上下文 | Append-only Git 账本 + 自动更新 `learner_context.md` |
-| **记录负担** | 手写复盘太耗时，不记全流失 | 制卡成本极高，难装多步证明 | 对话中顺手 `save_study_record`，保留完整提示与修正链 |
+| **记录与制卡负担** | 手写复盘太耗时，不记全流失 | 手工造助记词穷、新词固定硬灌易撞墙 | 对话顺手 `save_study_record` + **AI 预填助记 + 动态控量闭环** |
 | **间隔重复 (Spaced Repetition)** | 无遗忘追踪，全靠临时想起 | 仅按主观按键排程，不懂卡在哪步 | 区分**独立求解**与**提示完成**，拟合半衰期 / 可选 **FSRS** |
 | **数据主权与跨平台** | 锁死在单一平台 | 封闭本地牌组库 | **公开 Core + 私有 Git Vault**，纯文本永久归你 |
 
@@ -125,6 +156,7 @@ python -m scripts.study demo --vault ../study-demo
 | 主题 | 入口 |
 | :--- | :--- |
 | **双生态 AI 接入（Gemini / ChatGPT）** | [双生态接入总览](docs/AI_INTEGRATIONS.md) · [Google 原生桥接源码包](integrations/google-native-bridge/) |
+| **AnkiDroid + FSRS 词汇全自动闭环** | [AnkiWeb 同步、动态控量与 AI 预填工坊](integrations/ankiweb-sync/) |
 | **架构详述与快速上手** | [完整架构与 FAQ](docs/ARCHITECTURE_OVERVIEW.md) · [首次接入指南](docs/GETTING_STARTED.md) · [日常学习与定期复盘](docs/EVERYDAY_LEARNING.md) |
 | **遗忘曲线、FSRS 与调度引擎** | [学习模型与 FSRS](docs/LEARNING_MODELS.md) · [全局约束调度器](docs/GLOBAL_SCHEDULER.md) · [v0.5.0 校准报告](docs/CALIBRATION_REPORT_0_5_0.md) |
 | **协议契约与社区协作** | [数据契约](docs/DATA_CONTRACTS.md) · [移动请求协议](docs/MOBILE_REQUESTS.md) · [贡献指南](CONTRIBUTING.md) · [CHANGELOG](CHANGELOG.md) |
