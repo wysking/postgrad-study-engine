@@ -53,6 +53,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 
 def load_adaptive_config(vault_root: Path) -> dict[str, Any]:
+    """Load personal adaptive-new-limit-v1 settings merged over safe defaults."""
     cfg_path = vault_root / "config" / "personal" / "anki_adaptive.json"
     merged = dict(DEFAULT_CONFIG)
     if cfg_path.is_file():

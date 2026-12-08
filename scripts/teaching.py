@@ -21,6 +21,7 @@ You have no write tools. Do not invent learner steps, timings, confidence or hin
 
 
 def teaching_input(context: dict, question: str) -> dict:
+    """Assemble compact context for tutoring while omitting raw history and paths."""
     if not isinstance(question, str) or not question.strip():
         raise ContractError("a learner question is required")
     # Deliberately omit the raw ledger, free-text evidence, learner identity and file paths.
@@ -32,6 +33,7 @@ def teaching_input(context: dict, question: str) -> dict:
 
 
 def offline_teach(context: dict, question: str) -> str:
+    """Return a deterministic offline reference prompt without saving any evidence."""
     teaching_input(context, question)
     probes = context["diagnostics"]["selected"]
     prompt = probes[0]["prompt"] if probes else "Describe your first independent step so we can locate the current gap."
@@ -41,6 +43,7 @@ def offline_teach(context: dict, question: str) -> str:
 
 
 def response_text(response: dict) -> str:
+    """Extract output_text from a completed OpenAI Responses payload or raise ContractError."""
     if not isinstance(response, dict) or response.get("status") != "completed":
         raise ContractError("OpenAI response is incomplete or failed; no evidence was saved")
     pieces = []

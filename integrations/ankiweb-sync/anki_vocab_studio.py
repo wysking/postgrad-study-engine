@@ -35,6 +35,7 @@ MAX_NEW_PER_DAY = 200
 
 
 def strip_html(raw: str) -> str:
+    """Strip HTML markup and collapse whitespace from an Anki field string."""
     text = html.unescape(TAG_RE.sub(" ", raw or ""))
     return " ".join(text.split())
 
@@ -56,16 +57,19 @@ def extract_three_fields(flds: str) -> tuple[str, str, str, str]:
 
 
 def render_hook_html(hook_text: str) -> str:
+    """HTML-escape plain mnemonic text and convert newlines to <br> tags."""
     normalized = hook_text.replace("\r\n", "\n").replace("\r", "\n").strip()
     escaped = html.escape(normalized, quote=False)
     return escaped.replace("\n", "<br>")
 
 
 def normalize_deck_name(raw_name: str) -> str:
+    """Normalize Anki's unit-separator deck delimiter into '::'."""
     return (raw_name or "").replace("\x1f", "::")
 
 
 def encode_patch_payload(patch: dict[str, Any], compress: bool = True) -> str:
+    """Serialize and optionally gzip-compress a studio patch into base64."""
     raw = json.dumps(patch, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if compress:
         raw = gzip.compress(raw, compresslevel=9)
@@ -73,6 +77,7 @@ def encode_patch_payload(patch: dict[str, Any], compress: bool = True) -> str:
 
 
 def validate_patch(patch: Any) -> dict[str, Any]:
+    """Validate Private_Hook rewrite entries and bounded per-deck newLimit updates."""
     if not isinstance(patch, dict):
         raise ValueError("Patch payload must be a JSON object.")
 
@@ -162,6 +167,7 @@ def _gunzip_bounded(data: bytes, max_bytes: int) -> bytes:
 
 
 def decode_patch_payload(raw_b64: str) -> dict[str, Any]:
+    """Decode and size-bound a base64 (optionally gzipped) studio patch payload."""
     cleaned = "".join((raw_b64 or "").split())
     if not cleaned:
         raise ValueError("Empty patch_b64 payload.")
@@ -649,6 +655,7 @@ def sync_upload_incremental_only(col: Any, auth: Any) -> str:
 
 
 def main() -> int:
+    """CLI entry point for AnkiWeb studio bundle export and incremental patch apply."""
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 

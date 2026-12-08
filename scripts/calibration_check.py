@@ -19,6 +19,7 @@ from scripts.reducer import load_units
 
 
 def fictional_history(index: int, trials: int, seed: int) -> tuple[list[dict], dict, float]:
+    """Generate a synthetic recall history under a known exponential half-life."""
     rng = random.Random(seed + index)
     half_life = 0.75 * 2 ** (index % 6)
     uid = "english.recall.synthetic"
@@ -53,6 +54,7 @@ def fictional_history(index: int, trials: int, seed: int) -> tuple[list[dict], d
 
 
 def metrics(rows: list[dict], key: str) -> dict:
+    """Compute Brier score, log loss, and ten-bin calibration gap over predictions."""
     n = len(rows)
     if not n:
         return {"count": 0, "brier": None, "log_loss": None, "binned_absolute_calibration_gap": None, "calibration_bins": []}
@@ -71,6 +73,7 @@ def metrics(rows: list[dict], key: str) -> dict:
 
 def run_check(*, learners: int = 24, trials: int = 40, training_trials: int = 20,
               seed: int = 20261022) -> dict:
+    """Run the reproducible synthetic parameter-recovery check (not human validation)."""
     if (type(learners) is not int or learners < 1 or type(trials) is not int
             or type(training_trials) is not int or not 2 <= training_trials < trials or type(seed) is not int):
         raise ContractError("synthetic check needs positive learners and 2 <= training_trials < trials")
@@ -116,6 +119,7 @@ def run_check(*, learners: int = 24, trials: int = 40, training_trials: int = 20
 
 
 def main(argv=None) -> int:
+    """CLI entry point printing the JSON synthetic calibration sanity report."""
     import json
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--learners", type=int, default=24)

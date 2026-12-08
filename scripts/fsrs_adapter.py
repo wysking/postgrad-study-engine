@@ -17,6 +17,12 @@ from scripts.reducer import load_units
 
 def fsrs_report(events: list[dict], units, ratings: dict, cutoff: datetime,
                 learner_id: str, *, optimize: bool = False) -> dict:
+    """Replay explicit observed 1..4 ratings through pinned py-fsrs==6.3.2.
+
+    Requires complete intervening exposure history on rated units, disables
+    random fuzzing, labels optimized fits in_sample_not_validation, and never
+    modifies the global scheduler or assessed event ledger.
+    """
     if (not isinstance(ratings, dict) or set(ratings) != {"schema_version", "learner_id", "ratings"}
             or ratings["schema_version"] != "1.0" or ratings["learner_id"] != learner_id
             or not isinstance(ratings["ratings"], list)):

@@ -366,6 +366,9 @@ function syncUplinkOnly() {
  * Locking & Configuration Helpers
  * ============================================================================ */
 
+/**
+ * Acquires Apps Script's ScriptLock to prevent concurrent bridge runs.
+ */
 function withScriptLock(fn) {
   var lock = LockService.getScriptLock();
   var waitMs = Number(getProp('LOCK_WAIT_MS')) || DEFAULT_CONFIG.LOCK_WAIT_MS;
@@ -389,6 +392,9 @@ function setProp(key, value) {
   PropertiesService.getScriptProperties().setProperty(key, String(value));
 }
 
+/**
+ * Loads bridge settings from ScriptProperties merged with DEFAULT_CONFIG.
+ */
 function loadConfig() {
   var props = PropertiesService.getScriptProperties().getProperties() || {};
   function pickStr(key, fallback) {
@@ -747,6 +753,9 @@ function rejectTranscriptFields(value, path) {
   }
 }
 
+/**
+ * Validates a save_study_record payload (subject alias, size cap, JSONL separators).
+ */
 function validateStudyRecordPayload(payload) {
   if (!isPlainObject(payload)) {
     throw new Error('study_record.payload must be an object');
@@ -827,6 +836,9 @@ function validateChangeRequestPayload(payload) {
   }
 }
 
+/**
+ * Validates a Schema 1.0 knowledge_unit object against Core contract rules.
+ */
 function validateKnowledgeUnit(unit) {
   if (!isPlainObject(unit)) throw new Error('knowledge_unit must be an object');
   var allowed = {
@@ -871,6 +883,9 @@ function validateKnowledgeUnit(unit) {
   }
 }
 
+/**
+ * Validates an assessed attempt payload, mode, assistance bounds, and variant parent.
+ */
 function validateAttempt(attempt) {
   if (!isPlainObject(attempt)) throw new Error('attempt must be an object');
   var allowed = {
@@ -914,6 +929,9 @@ function validateAttempt(attempt) {
   }
 }
 
+/**
+ * Validates a diagnosis payload and enforces confirmed-diagnosis evidence fields.
+ */
 function validateDiagnosis(diagnosis) {
   if (!isPlainObject(diagnosis)) throw new Error('diagnosis must be an object');
   var allowed = {
@@ -958,6 +976,9 @@ function validateDiagnosis(diagnosis) {
   }
 }
 
+/**
+ * Validates a Schema 1.0 attempt or diagnosis learning_event object.
+ */
 function validateLearningEvent(event, expectedType) {
   if (!isPlainObject(event)) throw new Error('learning_event must be an object');
   var allowed = {
@@ -1041,6 +1062,9 @@ function validateSourceReference(ref) {
   }
 }
 
+/**
+ * Validates a Schema 1.0 global scheduler request and any inline candidates.
+ */
 function validateSchedulerRequest(req) {
   if (!isPlainObject(req)) throw new Error('scheduler_request must be an object');
   requireKeys(req, ['schema_version', 'available_minutes', 'as_of'], 'scheduler_request');
@@ -1078,6 +1102,9 @@ function validateSchedulerRequest(req) {
   }
 }
 
+/**
+ * Validates a Schema 1.0 mobile request envelope, rejecting chat transcripts.
+ */
 function validateCoreMobileRequest(req) {
   if (!isPlainObject(req)) {
     throw new Error('mobile_request must be an object');
@@ -1835,6 +1862,9 @@ function buildRejectedDraftBody(reason, originalBody) {
   ].join('\n');
 }
 
+/**
+ * Processes [POSTGRAD-INBOX] and [POSTGRAD-REVIEW] Gmail drafts and deletes on success.
+ */
 function processGmailDrafts(cfg, summary, newlySubmittedIds) {
   var changed = false;
   var drafts = GmailApp.getDrafts() || [];
@@ -1873,6 +1903,9 @@ function getOrCreateGmailLabel(name) {
   return GmailApp.createLabel(name);
 }
 
+/**
+ * Processes non-draft Gmail messages matching bridge prefixes and applies result labels.
+ */
 function processGmailMessages(cfg, summary, newlySubmittedIds) {
   var changed = false;
   var query = '(subject:"' + cfg.inboxSubjectPrefix + '" OR subject:"' + cfg.reviewSubjectPrefix + '") ' +
@@ -1936,6 +1969,9 @@ function readDriveFileAsText(file) {
   return file.getBlob().getDataAsString('UTF-8');
 }
 
+/**
+ * Reads files from Drive Postgrad-Inbox/, uploads valid envelopes, and archives results.
+ */
 function processDriveInboxFolder(cfg, resources, summary, newlySubmittedIds) {
   var changed = false;
   var inboxFolder = DriveApp.getFolderById(resources.inboxFolderId);
@@ -1989,6 +2025,9 @@ function stripQueueHeaderLines(text) {
   return kept.join('\n').trim();
 }
 
+/**
+ * Processes modified Postgrad-Inbox-Queue items while preserving rejected blocks.
+ */
 function processDriveQueueDoc(cfg, resources, summary, newlySubmittedIds) {
   var file = DriveApp.getFileById(resources.queueDocId);
   var currentUpdatedMs = String(file.getLastUpdated().getTime());
@@ -2115,6 +2154,9 @@ function checkOutboxOnce(cfg, requestId) {
   }
 }
 
+/**
+ * Short-polls GitHub outbox/<request_id>.json receipts for newly submitted requests.
+ */
 function pollOutboxReceipts(cfg, newlySubmittedIds) {
   var priorPending = loadPendingOutboxIds();
   var combined = [];
@@ -2174,6 +2216,9 @@ function pollOutboxReceipts(cfg, newlySubmittedIds) {
  * Downlink Sync (GitHub main -> Fixed Google Docs via Drive v3 In-Place Update)
  * ============================================================================ */
 
+/**
+ * Overwrites a Google Doc in place using Drive v3 (DocumentApp fallback if unavailable).
+ */
 function writeDocPreservingId(docId, text) {
   var safeText = (typeof text === 'string' && text.length > 0) ? text : '\n';
   if (typeof Drive !== 'undefined' && Drive && Drive.Files && typeof Drive.Files.update === 'function') {
@@ -2332,6 +2377,9 @@ function renderLedgersDoc(headSha, syncedAt, recordsText, recordsSha, eventsText
   return out.join('\n');
 }
 
+/**
+ * Mirrors GitHub main branch files into the three fixed-ID read-only Google Docs.
+ */
 function syncDownlinkInternal(cfg, resources, force) {
   var headSha = githubGetHeadSha(cfg);
   var lastHeadSha = getProp('LAST_SYNCED_HEAD_SHA');
@@ -2547,6 +2595,9 @@ function findOrCreateDocInFolder(folder, docName, propKey, initialText) {
   return docId;
 }
 
+/**
+ * Ensures Postgrad-Cloud folders and fixed-ID mirror/queue Google Docs exist.
+ */
 function ensureDriveResources(cfg) {
   var cloudFolder = findOrCreateFolder(null, cfg.cloudFolderName, 'CLOUD_FOLDER_ID');
   var inboxFolder = findOrCreateFolder(cloudFolder, cfg.inboxFolderName, 'INBOX_FOLDER_ID');

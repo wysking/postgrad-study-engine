@@ -23,6 +23,7 @@ POLICY = {"prior_half_life_days": 3.0, "log_prior_sigma": math.log(2),
 
 
 def digest(value: Any) -> str:
+    """Compute a deterministic SHA-256 hex digest over canonical JSON."""
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
@@ -37,6 +38,7 @@ def observed_by(events: list[dict], cutoff: datetime) -> list[dict]:
 
 
 def unassisted_observation(event: dict) -> bool:
+    """Return True for clean, zero-assistance independent or recalled binary attempts."""
     a = event["attempt"]
     return (a["answer_mode"] in {"independent", "recalled"}
             and a["assistance_level"] == 0 and a["process_check"] == "clean"
@@ -96,6 +98,7 @@ def memory_data(events: list[dict], registry: dict, cutoff: datetime) -> dict:
 
 
 def recall_prediction(days: float, half_life: float) -> float:
+    """Evaluate exponential forgetting-curve recall R(t, H) = exp(-ln(2) * t / H)."""
     if not math.isfinite(days) or days < 0 or not math.isfinite(half_life) or half_life <= 0:
         raise ContractError("elapsed days must be finite/nonnegative and half-life finite/positive")
     return math.exp(-math.log(2) * days / half_life)
@@ -180,6 +183,7 @@ def skill_risks(events: list[dict], registry: dict, cutoff: datetime) -> dict:
 
 
 def fit_models(events: list[dict], units: Any, cutoff: datetime, learner_id: str) -> dict:
+    """Fit uncalibrated per-unit recall half-lives and observed-task skill risks."""
     if not isinstance(learner_id, str) or not learner_id.strip():
         raise ContractError("learner_id is required")
     registry = load_units(units)

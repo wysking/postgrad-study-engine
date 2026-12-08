@@ -19,6 +19,7 @@ DEFAULT_OUTPUT = ROOT / "state" / "derived_state.json"
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for rebuilding derived_state.json from an event ledger."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--events", type=Path, default=DEFAULT_EVENTS)
     parser.add_argument("--units", type=Path, default=DEFAULT_UNITS)

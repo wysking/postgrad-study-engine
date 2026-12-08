@@ -15,6 +15,7 @@ DEFAULT_EVENTS = Path(__file__).resolve().parents[1] / "events" / "learning_even
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for appending one validated learning event."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", type=Path, required=True, help="JSON file containing one learning event")
     parser.add_argument("--events", type=Path, default=DEFAULT_EVENTS)

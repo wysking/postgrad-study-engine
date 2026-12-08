@@ -14,6 +14,7 @@ from scripts.scheduler import build_schedule
 
 
 def validate_learner_identity(learner: dict) -> dict:
+    """Validate a Schema 1.0 learner.json identity without inferring missing IDs."""
     if (not isinstance(learner, dict) or set(learner) != {"schema_version", "learner_id", "mode"}
             or learner["schema_version"] != "1.0" or learner["mode"] not in {"personal", "demo"}
             or not isinstance(learner["learner_id"], str) or not learner["learner_id"].strip()):
@@ -22,6 +23,7 @@ def validate_learner_identity(learner: dict) -> dict:
 
 
 def validate_course(course: dict) -> dict:
+    """Validate a course package DAG (acyclic prerequisites) and probe definitions."""
     allowed = {"schema_version", "course_id", "title", "fictional", "units", "probes"}
     if (not isinstance(course, dict) or set(course) != allowed or course["schema_version"] != "1.0"
             or not isinstance(course["fictional"], bool)):
@@ -71,6 +73,7 @@ def validate_course(course: dict) -> dict:
 
 
 def active(spec: dict, config: dict, as_of: datetime) -> bool:
+    """Return True if a knowledge unit and its subject are active as of a cutoff."""
     at = config.get("subject_activation", {}).get(spec["subject"])
     return (spec.get("status", "active") == "active"
             and spec["subject"] in config.get("phase_subjects", [])
@@ -79,6 +82,11 @@ def active(spec: dict, config: dict, as_of: datetime) -> bool:
 
 def select_diagnostics(registry: dict, state: dict, models: dict, courses: list[dict],
                        config: dict, as_of: datetime, minutes: int | None = None) -> dict:
+    """Rank authored prerequisite probes using transparent heuristic scoring.
+
+    Emits hypothesis_not_confirmed suggestions without modifying formal state or
+    promoting suggestions into confirmed diagnoses or formal schedules.
+    """
     if minutes is not None and (isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 1):
         raise ContractError("minutes must be a positive integer")
     probes, course_ids = [], set()
@@ -153,6 +161,7 @@ def select_diagnostics(registry: dict, state: dict, models: dict, courses: list[
 
 
 def context_for_vault(root: Path, as_of: datetime, minutes: int | None = None) -> dict:
+    """Build a read-only Vault context combining state, models, probes, and schedule."""
     learner = validate_learner_identity(load_json(root / "learner.json"))
     config = load_json(root / "config/personal/scheduler.json")
     units_path = root / "state/knowledge_units.json"
@@ -202,6 +211,7 @@ def context_for_vault(root: Path, as_of: datetime, minutes: int | None = None) -
 
 
 def render_today(context: dict) -> str:
+    """Render a bilingual plain-text daily study brief from a Vault context."""
     lines = ["Study brief / 今日学习建议", f"As of: {context['as_of']}",
              "DEMO / 虚构演示" if context["learner"]["mode"] == "demo" else "Private learner / 私人学习档案",
              f"Due work / 到期任务: {len(context['due_work'])}"]

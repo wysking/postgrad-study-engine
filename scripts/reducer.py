@@ -82,6 +82,7 @@ def _iso(value: datetime) -> str:
 
 
 def load_units(payload: Any) -> dict[str, dict[str, Any]]:
+    """Validate and index a knowledge-unit registry list or wrapper object by unit_id."""
     if payload is None:
         return {}
     if isinstance(payload, dict) and "units" in payload:
@@ -275,6 +276,12 @@ def _handle_attempt_queue(queue: dict[str, dict[str, Any]], unit: dict[str, Any]
 
 
 def rebuild_state(events: list[dict[str, Any]], registry: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Deterministically reduce events into heuristic-evidence-0.2 learner state.
+
+    Tracks six evidence dimensions, gates overall mastery on target coverage and
+    repeated unassisted solves, restricts error_patterns to confirmed diagnoses,
+    and emits an auditable review_queue.
+    """
     registry = registry or {}
     # Direct callers have the same per-event boundary as inbox/ledger readers.
     validate_event_sequence(events)
@@ -414,6 +421,7 @@ def rebuild_state(events: list[dict[str, Any]], registry: dict[str, dict[str, An
 
 
 def build_context_capsule(state: dict[str, Any], *, as_of: datetime | None = None, max_items: int = 20) -> str:
+    """Render a compact Markdown session capsule summarizing due work and evidence."""
     as_of = as_of or parse_datetime(state["generated_at"], "state.generated_at")
     lines = [
         "# Postgrad Codex Context Capsule",

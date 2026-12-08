@@ -258,7 +258,11 @@ def _response(
 
 
 def process_request(vault_root: Path, request: dict[str, Any]) -> dict[str, Any]:
-    """Process one validated request and return its receipt."""
+    """Process one validated request across the 9 supported operations and return its receipt.
+
+    Rejects full-chat transcript fields, enforces subject activation gates,
+    deduplicates event/record IDs, and refreshes derived exports on evidence writes.
+    """
     validate_mobile_request(request)
     _reject_transcript_fields(request["payload"])
     payload = request["payload"]
@@ -454,6 +458,12 @@ def _vault_writer(vault_root: Path):
 
 
 def process_file(vault_root: Path, request_path: Path, *, retry_failed: bool = False) -> dict[str, Any]:
+    """Process one inbox request file under a kernel lock with staged publication.
+
+    Preserves receipt idempotency by request hash, stages outputs in a temporary
+    directory, publishes the same-ID outbox receipt last with caught-error
+    rollback, and supports explicit same-request recovery when retry_failed=True.
+    """
     with _vault_writer(vault_root):
         return _process_file_unlocked(vault_root, request_path, retry_failed=retry_failed)
 
@@ -504,6 +514,7 @@ def _process_file_unlocked(vault_root: Path, request_path: Path, *, retry_failed
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for processing one or all inbox/*.json requests."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault-root", type=Path, required=True)
     parser.add_argument("--request", type=Path, help="Process one request instead of all inbox/*.json files")

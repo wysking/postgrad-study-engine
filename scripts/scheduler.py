@@ -34,6 +34,7 @@ def _subject_activation(config: dict[str, Any], subject: str) -> datetime | None
 
 
 def validate_scheduler_request(request: Any) -> dict[str, Any]:
+    """Validate a Schema 1.0 global scheduler request (budget, as_of, constraints)."""
     if not isinstance(request, dict):
         raise ContractError("scheduler request must be an object")
     allowed = {
@@ -70,6 +71,7 @@ def validate_scheduler_request(request: Any) -> dict[str, Any]:
 
 
 def validate_candidate(candidate: Any) -> dict[str, Any]:
+    """Validate a candidate study task and its non-negative heuristic metrics."""
     if not isinstance(candidate, dict):
         raise ContractError("candidate must be an object")
     required = {"task_id", "subject", "estimated_minutes"}
@@ -124,6 +126,7 @@ def _immediate_check_group(candidate: dict[str, Any]) -> str | None:
 
 
 def candidates_from_state(state: dict[str, Any], as_of: datetime, config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Derive prioritized review, check, learn, and practice candidates from state."""
     candidates: list[dict[str, Any]] = []
     queued_units: set[str] = set()
     for task in state.get("review_queue", []):
@@ -271,6 +274,11 @@ def _select_constrained(
 
 
 def build_schedule(state: dict[str, Any], request: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """Select an auditable cross-subject plan under budget and prerequisite constraints.
+
+    Uses bounded dynamic programming (constrained-priority-0.2, explicit
+    optimality_claim='none') and outputs score breakdowns and exclusion reasons.
+    """
     validate_scheduler_request(request)
     as_of = parse_datetime(request["as_of"], "scheduler.as_of")
     phase_subjects = set(request.get("phase_subjects", config.get("phase_subjects", sorted(SUBJECTS))))

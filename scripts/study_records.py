@@ -23,6 +23,7 @@ class StudyRecordIndexError(ValueError):
 
 
 def read_records(path: Path) -> tuple[bytes, list[dict[str, Any]]]:
+    """Read raw bytes and validate all study records from an append-only JSONL file."""
     raw = path.read_bytes() if path.exists() else b""
     try:
         lines = raw.decode("utf-8-sig").splitlines()
@@ -62,6 +63,7 @@ def _write_bytes(path: Path, content: bytes) -> None:
 
 
 def build_index(records: list[dict[str, Any]], revision: str, generated_at: str) -> dict[str, Any]:
+    """Build the derived recent-20 study_records index without mutating source notes."""
     recent = []
     for record in reversed(records[-20:]):
         item = {key: record[key] for key in (
@@ -79,6 +81,7 @@ def build_index(records: list[dict[str, Any]], revision: str, generated_at: str)
 
 
 def save_record(root: Path, request: dict[str, Any], request_hash: str, received_at: str) -> dict[str, Any]:
+    """Idempotently append a compact study record and update exports/study_records.json."""
     payload = validate_study_record_payload(request["payload"])
     record = {
         **payload, "schema_version": "1.0", "record_id": request["request_id"],

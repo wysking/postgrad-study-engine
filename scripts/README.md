@@ -20,9 +20,14 @@ Implemented utilities:
 - `schedule_global.py`: select a constrained cross-subject task plan.
 - `process_inbox.py`: validate structured Vault requests, apply idempotent operations, write receipts, and refresh exports.
 
+Optional modules already shipped in v0.5.0+:
+
+- `fsrs_adapter.py`: optional pinned `py-fsrs==6.3.2` replay using explicit observed ratings (never modifies the global scheduler);
+- `teaching.py`: offline reference adapter and opt-in OpenAI Responses teaching adapter (`store: false`, no evidence writes).
+
 Planned after real evidence exists:
 
-- FSRS integration and personal retention calibration;
+- human retention calibration and prospective learning-effect evaluation;
 - source hashing and registration;
 - richer subject coverage and expected-score calibration.
 

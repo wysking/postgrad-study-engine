@@ -6,10 +6,11 @@ Copyright (c) 2026 Postgrad Study Engine contributors.
 
 Licences apply by file, as specified in the root licence files:
 
-- Python source code: [MIT](MIT.txt), also provided in the root `LICENSE`.
+- Python, JavaScript, and Google Apps Script source code (`.py`, `.js`, `.mjs`, `.gs`):
+  [MIT](MIT.txt), also provided in the root `LICENSE`.
 - Unless a file states otherwise, documentation, schemas, protocols, templates,
-  and non-Python fictional examples: [CC BY 4.0](CC-BY-4.0.txt), as specified
-  by `LICENSE-DOCS-CC-BY-4.0`. Python example code remains MIT.
+  and non-code fictional examples: [CC BY 4.0](CC-BY-4.0.txt), as specified
+  by `LICENSE-DOCS-CC-BY-4.0`. Code examples and tests remain MIT.
 
 This is a file-based allocation, not a choice of either licence for every file.
 For MIT material, keep copyright and permission notices. For CC BY material,
@@ -29,3 +30,5 @@ Core contains fictional examples; personal learning records belong outside it.
 
 The 2026-10-29 change adds complete licence copies and attribution guidance;
 it changes no Python code, schema, protocol, or fictional example.
+Subsequent clarifications explicitly list JavaScript and Google Apps Script
+bridge/test source files under the existing MIT scope.

@@ -125,6 +125,7 @@ flowchart LR
 
 | 想了解什么 | 文档入口 |
 | --- | --- |
+| AI Agent 英文架构与 `file:line` 速查 | [Architecture & Protocol Reference](ARCHITECTURE_REFERENCE.md)、[llms.txt](../llms.txt) |
 | 普通学习与定期复盘如何连接 | [日常使用与复盘](EVERYDAY_LEARNING.md) |
 | 初始化、演示和本地使用 | [首次接入](GETTING_STARTED.md)、[学习工具与模型](LEARNING_MODELS.md) |
 | 云端归档、请求与持久化 | [跨端工作流](MOBILE_DESKTOP_WORKFLOW.md)、[移动请求](MOBILE_REQUESTS.md)、[开放记录契约](LIGHTWEIGHT_STUDY_RECORDS.md) |
@@ -156,6 +157,8 @@ flowchart LR
 **Saving does not depend on analysis succeeding.** Qualitative interpretation and numerical modeling run independently; an assisted success is never counted as solo mastery.
 
 ### 3. Capabilities Status (v0.5.1)
+
+For exact `file:line` pointers, schemas, and agent retrieval queries, see the [Architecture & Protocol Reference](ARCHITECTURE_REFERENCE.md) and [`llms.txt`](../llms.txt).
 
 | Capability | Current Status |
 | --- | --- |

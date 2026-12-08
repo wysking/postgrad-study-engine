@@ -20,12 +20,14 @@ TAG_RE = re.compile(r"<[^>]+>")
 
 
 def resolve_tz(tz_name: str) -> tzinfo:
+    """Resolve an IANA timezone name or fixed UTC+8 alias into a tzinfo object."""
     if tz_name in ("Asia/Shanghai", "UTC+8", "+08:00"):
         return timezone(timedelta(hours=8))
     return ZoneInfo(tz_name)
 
 
 def strip_html(raw: str) -> str:
+    """Strip HTML tags and normalize whitespace in Anki note fields."""
     text = html.unescape(TAG_RE.sub(" ", raw or ""))
     return " ".join(text.split())
 
@@ -41,23 +43,27 @@ def extract_word_and_def(flds: str) -> tuple[str, str]:
 
 
 def study_day_bounds(target_day: date, tz: tzinfo) -> tuple[int, int]:
+    """Return [start_ms, end_ms) epoch bounds for an Anki 04:00 rollover study day."""
     start_dt = datetime.combine(target_day, time(ROLLOVER_HOUR, 0), tzinfo=tz)
     end_dt = start_dt + timedelta(days=1)
     return int(start_dt.timestamp() * 1000), int(end_dt.timestamp() * 1000)
 
 
 def default_study_day(tz: tzinfo, now: datetime | None = None) -> date:
+    """Compute the active Anki study date using a 04:00 local rollover."""
     current = (now or datetime.now(tz)).astimezone(tz)
     return (current - timedelta(hours=ROLLOVER_HOUR)).date()
 
 
 def default_study_days(tz: tzinfo, now: datetime | None = None, lookback_days: int = 2) -> list[date]:
+    """Return a rolling window of recent Anki study dates for delayed-cron recovery."""
     days = max(1, int(lookback_days))
     latest = default_study_day(tz, now=now)
     return [latest - timedelta(days=offset) for offset in range(days - 1, -1, -1)]
 
 
 def download_ankiweb_collection(dest_col: Path, hkey: str, endpoint: str | None = None) -> None:
+    """Perform a strictly read-only AnkiWeb collection sync (upload=False)."""
     from anki.collection import Collection
     from anki.sync_pb2 import SyncAuth, SyncCollectionResponse
 
@@ -80,6 +86,7 @@ def download_ankiweb_collection(dest_col: Path, hkey: str, endpoint: str | None 
 
 
 def summarize_collection(col_path: Path, target_day: date, tz: tzinfo) -> dict | None:
+    """Summarize daily review stats and stubborn cards via read-only SQLite (ignores Private_Hook)."""
     start_ms, end_ms = study_day_bounds(target_day, tz)
     conn = sqlite3.connect(f"file:{col_path.as_posix()}?mode=ro", uri=True)
     try:
@@ -164,6 +171,7 @@ def summarize_collection(col_path: Path, target_day: date, tz: tzinfo) -> dict |
 
 
 def next_request_path(inbox_dir: Path, target_day: date, subject_label: str, total_reviews: int) -> Path | None:
+    """Return the next inbox request path or None if the same click total was already queued."""
     day_compact = target_day.strftime("%Y%m%d")
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", subject_label).strip("-") or "vocab"
     prefix = f"anki-{day_compact}-{slug}-vocab-"
@@ -229,6 +237,7 @@ def sync_days_to_inbox(
     col_path: Path | None = None,
     now: datetime | None = None,
 ) -> list[Path]:
+    """Emit idempotent save_study_record inbox requests for one or more Anki study days."""
     if not target_days:
         return []
     tz = resolve_tz(tz_name)
@@ -280,6 +289,7 @@ def sync_to_inbox(
     col_path: Path | None = None,
     now: datetime | None = None,
 ) -> Path | None:
+    """Emit an idempotent save_study_record inbox request for a single Anki study day."""
     written = sync_days_to_inbox(
         vault_root,
         [target_day],
@@ -293,6 +303,7 @@ def sync_to_inbox(
 
 
 def main() -> int:
+    """CLI entry point for read-only AnkiWeb telemetry extraction into Vault inbox."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault-root", type=Path, default=Path.cwd())
     parser.add_argument("--date", type=str, default=None)

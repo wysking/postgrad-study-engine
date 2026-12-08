@@ -16,6 +16,7 @@ REPOSITORY_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
 
 
 def validate_engine_lock(payload: object) -> dict[str, str]:
+    """Validate a Vault's engine.lock.json repository, version, commit, and schema."""
     if not isinstance(payload, dict):
         raise ContractError("engine lock must be an object")
     allowed = {"repository", "version", "commit", "event_schema"}
@@ -37,6 +38,7 @@ def validate_engine_lock(payload: object) -> dict[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point validating an engine.lock.json file."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lock", type=Path, required=True)
     args = parser.parse_args(argv)

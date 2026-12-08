@@ -1,0 +1,45 @@
+# Postgrad Study Engine
+
+> Long-term memory engine for AI tutors, adaptive learning, and long-cycle exam prep (starting from Kaoyan). Separates a zero-dependency Python 3.12 Core (append-only JSONL ledgers, idempotent inbox/outbox transactions, 6-dimension evidence qualification, bounded half-life forgetting-curve MAP fitting, optional py-fsrs 6.3.2 replay, diagnosis admission gates, and constrained DP prerequisite scheduling) from each learner's private Git Vault.
+
+- XERJ Corpus Hub: https://hub.xerj.org/corpus/wysking--postgrad-study-engine (`wysking--postgrad-study-engine`)
+- License (`MIT AND CC-BY-4.0`, file-based allocation): Code (`.py`, `.js`, `.mjs`, `.gs`) is MIT (`LICENSE`); docs, schemas, protocols, templates, `llms.txt`, and non-code fictional examples are CC BY 4.0 (`LICENSE-DOCS-CC-BY-4.0`).
+- Public boundary: All repository fixtures and examples (`examples/`) are wholly fictional. Never commit real learner data, credentials, or third-party copyrighted textbooks/question banks.
+
+## Architecture & Agent References
+
+- [Architecture & Symbol Reference](docs/ARCHITECTURE_REFERENCE.md): English index mapping implemented Core subsystems, optional modules, non-goals, and exact `file:line` pointers.
+- [Architecture Overview & FAQ](docs/ARCHITECTURE_OVERVIEW.md): Bilingual 4-step workflow, three-layer data separation, and module status.
+- [Getting Started](docs/GETTING_STARTED.md): Clean-checkout verification, fictional 14-day demo (`python -m scripts.study demo`), and blank private Vault setup.
+- [Dual AI Integrations](docs/AI_INTEGRATIONS.md): Track A (Gemini via Google Drive/Gmail + Apps Script V8), Track B (ChatGPT / Codex via GitHub Connector & `SKILL.md`), and local CLI.
+
+## Protocols, Models & Contracts
+
+- [Data Contracts](docs/DATA_CONTRACTS.md): Knowledge units, append-only event rules, `heuristic-evidence-0.2` state reduction, and mobile request rules.
+- [Error Closure Protocol](docs/ERROR_CLOSURE_PROTOCOL.md): Diagnostic loop, linear `supersedes_event_id` revisions, ambiguous-draft admission gate, and variant levels.
+- [Learning Models & FSRS](docs/LEARNING_MODELS.md): Bounded log-half-life MAP (`learning-models-0.2`), `Beta(1,1)` skill risk, prequential evaluation, optional `py-fsrs==6.3.2`, and `scripts/teaching.py`.
+- [Global Constrained Scheduler](docs/GLOBAL_SCHEDULER.md): Bounded-DP cross-subject scheduler (`constrained-priority-0.2`, `optimality_claim: "none"`), constraints, and scoring.
+- [Mobile Requests & Receipts](docs/MOBILE_REQUESTS.md): 9 structured inbox operations, OS lock, temporary staging, receipt-last publication, and `--retry-failed`.
+- [Lightweight Study Records](docs/LIGHTWEIGHT_STUDY_RECORDS.md): Unassessed `save_study_record` ledger (`records/study_records.jsonl`), `subject` alias normalization, and recent-20 index.
+- [Synthetic Calibration Report](docs/CALIBRATION_REPORT_0_5_0.md): Reproducible 24-learner same-law synthetic check (`synthetic_not_human_validation`) and explicit non-claims.
+- [Schemas Directory](schemas/README.md): 14 Draft 2020-12 JSON Schemas covering events, units, diagnoses, derived state, requests, receipts, courses, models, and FSRS ratings.
+
+## Core Python Modules (MIT)
+
+- [scripts/study.py](scripts/study.py): Unified CLI (`init`, `course`, `record`, `retry`, `today`, `fit`, `evaluate`, `fsrs`, `dashboard`, `tutor`, `demo`) and clean-checkout lock checks.
+- [scripts/contracts.py](scripts/contracts.py): Dependency-free validation for all schemas, atomic JSON/JSONL append preserving prefixes, and ambiguous-draft checks.
+- [scripts/process_inbox.py](scripts/process_inbox.py): Idempotent request/receipt processor with OS kernel locking, staged outputs, and rollback on caught publication errors.
+- [scripts/reducer.py](scripts/reducer.py): Deterministic 6-dimension evidence reducer (`heuristic-evidence-0.2`), diagnosis task closure, and Markdown context capsule builder.
+- [scripts/learning_models.py](scripts/learning_models.py): Half-life forgetting-curve MAP fitting, `Beta(1,1)` skill risk, and prequential evaluation.
+- [scripts/scheduler.py](scripts/scheduler.py): Constrained cross-subject DP scheduler (`constrained-priority-0.2`).
+- [scripts/learning_context.py](scripts/learning_context.py): Course DAG validator, heuristic prerequisite probe selector, and zero-JS HTML + inline SVG dashboard renderer.
+- [scripts/fsrs_adapter.py](scripts/fsrs_adapter.py): Optional pinned `py-fsrs==6.3.2` replay adapter requiring explicit observed ratings.
+- [scripts/study_records.py](scripts/study_records.py): Compact unassessed observation store and degraded-index isolation.
+- [scripts/teaching.py](scripts/teaching.py): Offline reference tutor and opt-in OpenAI Responses adapter (`store: false`, zero write tools).
+- [scripts/calibration_check.py](scripts/calibration_check.py): Deterministic synthetic parameter-recovery sanity check.
+
+## Optional Integrations (MIT & CC-BY-4.0)
+
+- [skills/study-tutor/SKILL.md](skills/study-tutor/SKILL.md): Portable AI tutor skill instructions for Codex and compatible clients.
+- [integrations/google-native-bridge/Code.gs](integrations/google-native-bridge/Code.gs): Single-file Google Apps Script V8 bridge (Drive v3 in-place mirrors + Gmail drafts uplink, zero `doPost`, zero remote MCP).
+- [integrations/ankiweb-sync/README.md](integrations/ankiweb-sync/README.md): Strictly read-only `sync_anki_vocab.py` (`upload=False`), `anki_adaptive.py` (`adaptive-new-limit-v1`), and opt-in incremental `anki_vocab_studio.py` (refuses `full_upload`).

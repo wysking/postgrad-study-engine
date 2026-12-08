@@ -31,6 +31,7 @@ CORE_ROOT = Path(__file__).resolve().parents[1]
 
 
 def runtime_commit() -> str:
+    """Return the clean Core Git HEAD SHA; fail if runtime files have local edits."""
     try:
         commit = subprocess.check_output(["git", "-C", str(CORE_ROOT), "rev-parse", "HEAD"],
                                          text=True, stderr=subprocess.DEVNULL).strip()
@@ -46,12 +47,14 @@ def runtime_commit() -> str:
 
 
 def verify_runtime(root: Path) -> None:
+    """Verify that the running clean checkout matches the Vault's engine.lock.json."""
     lock = validate_engine_lock(load_json(root / "engine.lock.json"))
     if lock["commit"].lower() != runtime_commit().lower() or lock["version"] != "v" + ENGINE_VERSION:
         raise ContractError("runtime differs from Vault lock; check out its exact commit before continuing")
 
 
 def init_vault(root: Path, *, demo: bool = False) -> dict:
+    """Create a new empty private or demo Vault locked to the exact clean Core commit."""
     if root.exists():
         raise ContractError("destination already exists; initialization never overwrites a Vault")
     commit = runtime_commit()
@@ -88,6 +91,7 @@ def init_vault(root: Path, *, demo: bool = False) -> dict:
 
 
 def submit(root: Path, operation: str, payload: dict, request_id: str | None = None) -> dict:
+    """Write an immutable inbox request and verify its matching local outbox receipt."""
     verify_runtime(root)
     identifier = request_id or "study-" + uuid.uuid4().hex
     if not REQUEST_ID_RE.fullmatch(identifier):
@@ -109,6 +113,7 @@ def submit(root: Path, operation: str, payload: dict, request_id: str | None = N
 
 
 def verified_receipt(root: Path, path: Path, request: dict) -> dict:
+    """Process a request file and verify its receipt hash and persisted artifact."""
     response = process_file(root, path)
     receipt = load_json(root / "outbox" / (request["request_id"] + ".json"))
     if (receipt != response or receipt["request_id"] != request["request_id"]
@@ -143,6 +148,7 @@ def verified_receipt(root: Path, path: Path, request: dict) -> dict:
 
 
 def install_course(root: Path, course: dict) -> dict:
+    """Validate and register a course package's units without adding attempts."""
     verify_runtime(root)
     validate_course(course)
     identity = validate_learner_identity(load_json(root / "learner.json"))
@@ -165,6 +171,7 @@ def install_course(root: Path, course: dict) -> dict:
 
 
 def record_observation(root: Path, args) -> dict:
+    """Submit either a compact save_study_record or a fully observed formal attempt."""
     fields = (args.result, args.mode, args.process, args.assistance, args.question, args.unit, args.activity, args.occurred_at)
     if not any(x is not None for x in (*fields, args.delayed_days)):
         return submit(root, "save_study_record", {"summary": args.summary}, args.request_id)
@@ -201,6 +208,7 @@ def run_demo(root: Path) -> dict:
 
 
 def main(argv=None) -> int:
+    """CLI entry point for all scripts.study Vault, model, tutor, and demo commands."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("init", "course", "record", "retry", "today", "fit", "evaluate", "fsrs", "dashboard", "tutor", "demo"):

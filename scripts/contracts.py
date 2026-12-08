@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
+# Core domain and contract enumeration constants (Schema 1.0)
 SUBJECTS = {
     "math",
     "english",
@@ -48,6 +49,7 @@ CONFIRMATION_METHODS = {
 }
 VARIANT_LEVELS = {"isomorphic", "near_transfer", "boundary", "mixed_transfer"}
 EVIDENCE_TARGETS = {"comprehension", "recall", "independent", "transfer", "delayed", "timed"}
+# Identifier and SHA-256 format validation patterns
 UNIT_ID_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
 EVENT_ID_RE = re.compile(r"^\S+$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -94,6 +96,7 @@ def _require_number(value: Any, path: str, minimum: float | None = None, maximum
 
 
 def parse_datetime(value: Any, path: str = "timestamp") -> datetime:
+    """Parse an ISO-8601 datetime string and require an explicit timezone."""
     if not isinstance(value, str) or not value:
         raise ContractError(f"{path} must be an ISO-8601 datetime")
     normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
@@ -126,6 +129,7 @@ def _validate_string_list(
 
 
 def validate_knowledge_unit(unit: Any) -> dict[str, Any]:
+    """Validate a Schema 1.0 knowledge unit specification against allowed fields."""
     unit = _require_mapping(unit, "knowledge_unit")
     allowed = {
         "schema_version", "unit_id", "subject", "title", "description", "prerequisites",
@@ -162,6 +166,7 @@ def validate_knowledge_unit(unit: Any) -> dict[str, Any]:
 
 
 def validate_diagnosis(diagnosis: Any) -> dict[str, Any]:
+    """Validate a diagnosis revision payload and enforce confirmed-diagnosis rules."""
     diagnosis = _require_mapping(diagnosis, "diagnosis")
     allowed = {
         "diagnosis_id", "question_id", "status", "generated_by", "confidence",
@@ -199,6 +204,7 @@ def validate_diagnosis(diagnosis: Any) -> dict[str, Any]:
 
 
 def validate_learning_event(event: Any) -> dict[str, Any]:
+    """Validate a Schema 1.0 append-only attempt or diagnosis learning event."""
     event = _require_mapping(event, "learning_event")
     allowed = {
         "schema_version", "event_id", "timestamp", "event_type", "subject", "unit_ids",
@@ -241,6 +247,7 @@ def validate_learning_event(event: Any) -> dict[str, Any]:
 
 
 def validate_source_reference(reference: Any) -> dict[str, Any]:
+    """Validate a compact source provenance record (no copyrighted dumps)."""
     reference = _require_mapping(reference, "source_reference")
     allowed = {
         "reference_id", "kind", "label", "locator", "edition", "local_path",
@@ -260,6 +267,7 @@ def validate_source_reference(reference: Any) -> dict[str, Any]:
 
 
 def validate_mobile_request(request: Any) -> dict[str, Any]:
+    """Validate a Schema 1.0 structured mobile/remote request envelope."""
     request = _require_mapping(request, "mobile_request")
     allowed = {"schema_version", "request_id", "created_at", "operation", "payload", "client"}
     _reject_extra(request, allowed, "mobile_request")
@@ -312,6 +320,7 @@ def validate_study_record_payload(payload: Any) -> dict[str, Any]:
 
 
 def validate_study_record(record: Any) -> dict[str, Any]:
+    """Validate a persisted compact study record entry from study_records.jsonl."""
     record = _require_mapping(record, "study_record")
     metadata = {"schema_version", "record_id", "request_hash", "request_created_at", "received_at", "client"}
     fields = {"summary", "subject_label", "topic", "source_ref", "occurred_at", "occurred_on"}
@@ -332,6 +341,7 @@ def validate_study_record(record: Any) -> dict[str, Any]:
 
 
 def validate_mobile_response(response: Any) -> dict[str, Any]:
+    """Validate a Schema 1.0 outbox receipt response."""
     response = _require_mapping(response, "mobile_response")
     allowed = {"schema_version", "request_id", "operation", "status", "processed_at", "result", "error", "request_hash", "engine"}
     _reject_extra(response, allowed, "mobile_response")
@@ -355,6 +365,7 @@ def validate_mobile_response(response: Any) -> dict[str, Any]:
 
 
 def validate_attempt(attempt: Any) -> dict[str, Any]:
+    """Validate an assessed attempt payload, including mode and assistance bounds."""
     attempt = _require_mapping(attempt, "attempt")
     allowed = {
         "question_id", "result", "answer_mode", "process_check", "assistance_level",
@@ -390,11 +401,13 @@ def validate_attempt(attempt: Any) -> dict[str, Any]:
 
 
 def load_json(path: Path) -> Any:
+    """Load UTF-8 (with optional BOM) JSON from a file path."""
     with path.open("r", encoding="utf-8-sig") as handle:
         return json.load(handle)
 
 
 def dump_json_atomic(path: Path, payload: Any) -> None:
+    """Atomically write canonical formatted JSON using fsync and os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
@@ -413,6 +426,7 @@ def dump_json_atomic(path: Path, payload: Any) -> None:
 
 
 def load_jsonl(path: Path, *, validate: bool = True) -> list[dict[str, Any]]:
+    """Read and optionally validate an append-only JSONL learning-event ledger."""
     if not path.exists():
         return []
     events: list[dict[str, Any]] = []
@@ -433,6 +447,7 @@ def load_jsonl(path: Path, *, validate: bool = True) -> list[dict[str, Any]]:
 
 
 def validate_event_sequence(events: list[dict[str, Any]], *, validate_items: bool = True) -> None:
+    """Verify unique event_ids and linear supersedes_event_id diagnosis chains."""
     seen_event_ids: set[str] = set()
     latest_diagnosis: dict[str, dict[str, Any]] = {}
     for index, event in enumerate(events, start=1):
@@ -461,6 +476,7 @@ def validate_event_sequence(events: list[dict[str, Any]], *, validate_items: boo
 
 
 def append_event_atomic(path: Path, event: dict[str, Any]) -> None:
+    """Validate and atomically append a single learning event to a JSONL ledger."""
     append_events_atomic(path, [event])
 
 

@@ -19,6 +19,7 @@ DEFAULT_SCHEDULE = ROOT / "state" / "current_schedule.json"
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for computing a constrained cross-subject study schedule."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--request", type=Path, required=True)

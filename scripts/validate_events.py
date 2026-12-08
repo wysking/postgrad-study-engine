@@ -14,6 +14,7 @@ from scripts.contracts import ContractError, load_jsonl
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point validating an entire JSONL event ledger and ID uniqueness."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--events", type=Path, default=DEFAULT_EVENTS)
     args = parser.parse_args(argv)

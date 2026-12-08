@@ -17,6 +17,7 @@ DEFAULT_CAPSULE = Path(__file__).resolve().parents[1] / "state" / "context_capsu
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for writing a compact Markdown session context capsule."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--output", type=Path, default=DEFAULT_CAPSULE)
