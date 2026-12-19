@@ -160,6 +160,7 @@ function makeRecallTool(store) {
           ok: { type: 'boolean', required: true },
           stats: {
             type: 'object',
+            additionalProperties: false,
             required: true,
             properties: {
               records: { type: 'integer', required: true },
@@ -174,6 +175,7 @@ function makeRecallTool(store) {
             required: true,
             items: {
               type: 'object',
+              additionalProperties: false,
               properties: {
                 id: { type: 'string', required: true },
                 title: { type: 'string', required: true },
@@ -295,6 +297,7 @@ function makeVocabTool(store) {
             required: true,
             items: {
               type: 'object',
+              additionalProperties: false,
               properties: {
                 word: { type: 'string', required: true },
                 meaning: { type: 'string' },

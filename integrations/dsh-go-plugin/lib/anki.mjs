@@ -13,7 +13,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { inflateRawSync, zstdDecompressSync } from 'node:zlib'
+import * as zlib from 'node:zlib'
 
 const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'ascii')
 const ZIP_EOCD_SIG = 0x06054b50
@@ -187,17 +187,17 @@ function readZipEntry(zipBytes, entry) {
     return Buffer.from(compressed)
   }
   if (method === 8) {
-    return inflateRawSync(compressed, { maxOutputLength: MAX_ARCHIVE_ENTRY_BYTES })
+    return zlib.inflateRawSync(compressed, { maxOutputLength: MAX_ARCHIVE_ENTRY_BYTES })
   }
   throw new Error(`不支持的 ZIP 压缩方式：${method}`)
 }
 
 function decompressZstdBounded(rawBytes) {
-  if (typeof zstdDecompressSync !== 'function') {
+  if (typeof zlib.zstdDecompressSync !== 'function') {
     throw new Error('当前运行时不支持 Zstd 解压，请改用 .tsv 词表导入')
   }
   try {
-    return zstdDecompressSync(rawBytes, { maxOutputLength: MAX_ARCHIVE_ENTRY_BYTES })
+    return zlib.zstdDecompressSync(rawBytes, { maxOutputLength: MAX_ARCHIVE_ENTRY_BYTES })
   } catch (err) {
     if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
       throw new Error('解压后的 Anki 数据库超过 64 MB 上限，请取消勾选媒体后重试')
