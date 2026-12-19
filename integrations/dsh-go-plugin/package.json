@@ -1,0 +1,151 @@
+{
+  "name": "dsh-go-study",
+  "version": "0.1.0",
+  "description": "Zero-config on-device study memory, error-cause tracker, vocabulary notebook & read-only AnkiDroid helper for DSH Go and DeepSeek Harness.",
+  "author": "Postgrad Study Engine contributors",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.mjs",
+  "exports": {
+    ".": "./lib/index.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "homepage": "https://github.com/wysking/postgrad-study-engine",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wysking/postgrad-study-engine.git",
+    "directory": "integrations/dsh-go-plugin"
+  },
+  "bugs": {
+    "url": "https://github.com/wysking/postgrad-study-engine/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh-go",
+    "study",
+    "memory",
+    "vocab",
+    "anki",
+    "spaced-repetition"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=24.0.0",
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0",
+    "@deepseek-ai/schemastery": "^3.18.3 || ~3.20.0-alpha.3"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "学习搭子",
+      "en": "Study Buddy"
+    },
+    "icon": "book",
+    "wants": [
+      "message"
+    ],
+    "capabilities": [
+      "files"
+    ],
+    "contributes": {
+      "composer.strip": [
+        {
+          "id": "study-status",
+          "icon": "book",
+          "panel": "study-memory"
+        }
+      ],
+      "composer.actions": [
+        {
+          "id": "log-mistake",
+          "label": {
+            "zh": "记错题",
+            "en": "Log error"
+          },
+          "icon": "bug",
+          "effect": {
+            "type": "insert",
+            "text": "帮我找出刚才这道题我最早卡住的错因，并用学习搭子记住这次学习记录和错因。"
+          }
+        },
+        {
+          "id": "quiz-vocab",
+          "label": {
+            "zh": "抽查单词",
+            "en": "Quiz words"
+          },
+          "icon": "sparkle"
+        }
+      ],
+      "message.actions": [
+        {
+          "id": "remember-reply",
+          "label": {
+            "zh": "记住这段",
+            "en": "Remember"
+          },
+          "icon": "note"
+        },
+        {
+          "id": "save-mistake",
+          "label": {
+            "zh": "记成错因",
+            "en": "Save error"
+          },
+          "icon": "flag"
+        }
+      ],
+      "panels": [
+        {
+          "id": "study-memory",
+          "title": {
+            "zh": "学习记忆与错因",
+            "en": "Memory & Errors"
+          },
+          "icon": "book",
+          "placement": [
+            "session.tab",
+            "features",
+            "chat.panel"
+          ]
+        },
+        {
+          "id": "anki-vocab",
+          "title": {
+            "zh": "背单词 · Anki",
+            "en": "Vocab & Anki"
+          },
+          "icon": "repeat",
+          "placement": [
+            "features",
+            "plugin"
+          ]
+        }
+      ]
+    }
+  }
+}

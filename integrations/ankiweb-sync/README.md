@@ -32,3 +32,12 @@ Let **AnkiDroid (FSRS)** handle high-frequency flashcard scheduling on your phon
 1. 将 [`sync_anki_vocab.py`](sync_anki_vocab.py)、[`anki_adaptive.py`](anki_adaptive.py) 与 [`anki_vocab_studio.py`](anki_vocab_studio.py) 放入私有 Vault 的 `.github/scripts/`，并将 [`anki_adaptive.example.json`](anki_adaptive.example.json) 复制为 `config/personal/anki_adaptive.json`（修改 `target_deck` 为你的实际牌组名）。
 2. 在本地一次性通过官方 `anki` 库 `col.sync_login(email, password, None)` 换取 `ANKI_SYNC_HKEY` 与 `ANKI_SYNC_ENDPOINT`，存入私有 Vault 的 **GitHub Actions Secrets**（不存明文密码）。
 3. 手机端 `AnkiDroid` 开启 **自动同步** 与 **FSRS**；养成“背完点一次同步、开背前点一次同步”的习惯，即可无缝接入夜间自动控量与 AI 预填/红旗重写闭环。
+
+---
+
+## 安卓新手零代码尝鲜（无需 GitHub / 无需电脑）
+
+如果你还没有搭建私有 GitHub Vault，也可以先在 **DSH Go** 安卓端使用配套原生插件 **[`dsh-go-study`（学习搭子 · 背单词/错题本/Anki）](../dsh-go-plugin/)**：
+- 在手机 AnkiDroid 导出 `.colpkg`（取消勾选媒体）或 `.tsv` 词表，在插件「背单词 · Anki」面板直接选中导入；
+- 本机严格只读运行同构 `adaptive-new-limit-v1` 动态控量算法（跳过 `Private_Hook`），挑出总忘词与红旗词，一键重写助记并复制标准 `.tsv` 导回 AnkiDroid 更新；
+- 等后续需要每晚全自动无感同步与跨设备云端账本时，再回到本页按上方步骤部署 GitHub Actions 三件套。

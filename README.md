@@ -160,9 +160,9 @@ flowchart LR
 
 ---
 
-## 🔌 两套开箱即用的云端 AI 接入方案（Gemini & ChatGPT / Codex）
+## 🔌 云端与移动端 AI 接入方案（Gemini / ChatGPT / DSH Go）
 
-同一份私有 Git 记忆账本（`Schema 1.0`），同时提供 **Gemini** 与 **ChatGPT / Codex** 两套完整云端蓝图——换设备、换主力模型，长期记忆始终连续：
+同一份 `Schema 1.0` 记忆账本理念，同时覆盖 **Gemini**、**ChatGPT / Codex** 与 **DSH Go 安卓原生插件**——按你的习惯自由选择：
 
 <table>
   <tr>
@@ -184,7 +184,19 @@ flowchart LR
         <li>支持配置每日定时定性复盘任务，串联同题多轮推导并刷新 <code>analysis/learner_context.md</code></li>
         <li>同时支持纯本地 CLI（<code>python -m scripts.study</code>），完全离线运行</li>
       </ul>
-      <p>👉 <a href="docs/AI_INTEGRATIONS.md"><b>查看双生态完整对比与接入指南 →</b></a></p>
+      <p>👉 <a href="docs/AI_INTEGRATIONS.md"><b>查看全生态完整对比与接入指南 →</b></a></p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <h3>📱 方案 D：DSH Go 安卓原生插件「学习搭子 · 背单词/错题本/Anki」（<code>dsh-go-study</code>）</h3>
+      <p><b>零配置一键安装 · 纯本机进程内运行（零 MCP 断连、无需 GitHub/定时任务）</b></p>
+      <ul>
+        <li>面向移动端新手：聊天框自带<b>状态条</b>、<b>「记错题 / 抽查单词」快捷胶囊</b>、长按<b>「记住这段 / 记成错因」</b>菜单与 2 个原生交互面板</li>
+        <li>自动跨窗口记住学习画像与常犯错因（空闲自动整理 / 一键整理），内置生词本支持原地标红旗一键换助记</li>
+        <li>通过系统文件选择只读导入 <b>AnkiDroid <code>.colpkg</code>（无媒体）或 <code>.tsv</code></b>（严格跳过 <code>Private_Hook</code>），输出次日新词上限建议、总忘词/红旗词并一键复制更新 TSV 导回</li>
+      </ul>
+      <p>👉 <a href="integrations/dsh-go-plugin/"><b>查看 DSH Go 插件源码与安装指引 →</b></a></p>
     </td>
   </tr>
 </table>

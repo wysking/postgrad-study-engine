@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
+import { deflateRawSync, zstdCompressSync } from 'node:zlib'
+import test from 'node:test'
+import {
+  analyzeAnkiCollection,
+  DEFAULT_ADAPTIVE_CONFIG,
+  exportAnkiUpdateTsv,
+  extractSqliteFromArchive,
+  extractWordAndDef,
+  parseVocabDelimited,
+  studyDayBoundsMs,
+} from '../lib/anki.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ENGINE_ROOT = resolve(HERE, '..', '..', '..')
+
+/** Build a minimal valid ZIP archive containing a single file (stored or deflate). */
+function makeSingleFileZip(entryName, dataBytes, method = 8) {
+  const nameBuf = Buffer.from(entryName, 'utf8')
+  const compressed = method === 0 ? dataBytes : deflateRawSync(dataBytes)
+
+  const local = Buffer.alloc(30 + nameBuf.length)
+  local.writeUInt32LE(0x04034b50, 0)
+  local.writeUInt16LE(20, 4)
+  local.writeUInt16LE(0, 6)
+  local.writeUInt16LE(method, 8)
+  local.writeUInt32LE(0, 14) // crc32 omitted (not checked by reader)
+  local.writeUInt32LE(compressed.length, 18)
+  local.writeUInt32LE(dataBytes.length, 22)
+  local.writeUInt16LE(nameBuf.length, 26)
+  local.writeUInt16LE(0, 28)
+  nameBuf.copy(local, 30)
+
+  const cdOffset = local.length + compressed.length
+  const cd = Buffer.alloc(46 + nameBuf.length)
+  cd.writeUInt32LE(0x02014b50, 0)
+  cd.writeUInt16LE(20, 4)
+  cd.writeUInt16LE(20, 6)
+  cd.writeUInt16LE(0, 8)
+  cd.writeUInt16LE(method, 10)
+  cd.writeUInt32LE(0, 16)
+  cd.writeUInt32LE(compressed.length, 20)
+  cd.writeUInt32LE(dataBytes.length, 24)
+  cd.writeUInt16LE(nameBuf.length, 28)
+  cd.writeUInt16LE(0, 30)
+  cd.writeUInt16LE(0, 32)
+  cd.writeUInt32LE(0, 42)
+  nameBuf.copy(cd, 46)
+
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(1, 8)
+  eocd.writeUInt16LE(1, 10)
+  eocd.writeUInt32LE(cd.length, 12)
+  eocd.writeUInt32LE(cdOffset, 16)
+
+  return Buffer.concat([local, compressed, cd, eocd])
+}
+
+/** Create a fictional Anki SQLite fixture with secret Private_Hook mnemonics. */
+function buildFictionalCollection(colPath, { overload = false } = {}) {
+  const db = new DatabaseSync(colPath)
+  db.exec(`
+    CREATE TABLE col (crt INTEGER PRIMARY KEY);
+    CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE notes (id INTEGER PRIMARY KEY, flds TEXT NOT NULL);
+    CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER NOT NULL, did INTEGER NOT NULL, queue INTEGER NOT NULL, due INTEGER NOT NULL, lapses INTEGER NOT NULL, flags INTEGER NOT NULL);
+    CREATE TABLE revlog (id INTEGER PRIMARY KEY, cid INTEGER NOT NULL, ease INTEGER NOT NULL, time INTEGER NOT NULL, type INTEGER NOT NULL);
+  `)
+  const crtSec = Math.floor(Date.UTC(2026, 11, 1, 0, 0, 0) / 1000)
+  db.prepare('INSERT INTO col (crt) VALUES (?)').run(crtSec)
+  db.prepare('INSERT INTO decks (id, name) VALUES (?, ?)').run(100, 'ExamVocab\x1fCore')
+
+  const secretHook = 'TOP_SECRET_PRIVATE_HOOK_NEVER_LEAK'
+  const words = [
+    [1, `ubiquitous\x1f<div class="core-def">无处不在的</div><span>extra</span>\x1f${secretHook}`, 1, 0], // red flag
+    [2, `ephemeral\x1f短暂的\x1f${secretHook}`, 0, 4], // stubborn
+    [3, `pragmatic\x1f务实的\x1f${secretHook}`, 0, 1],
+    [4, `candid\x1f坦率的\x1f${secretHook}`, 1, 2],
+    [5, `lucid\x1f清晰的\x1f${secretHook}`, 0, 0],
+  ]
+  const insertNote = db.prepare('INSERT INTO notes (id, flds) VALUES (?, ?)')
+  const insertCard = db.prepare('INSERT INTO cards (id, nid, did, queue, due, lapses, flags) VALUES (?, ?, ?, ?, ?, ?, ?)')
+  for (const [id, flds, flag, lapses] of words) {
+    insertNote.run(id, flds)
+    insertCard.run(10 + id, id, 100, 2, 18, lapses, flag) // due <= todayDayIndex(18) + 1
+  }
+  if (overload) {
+    for (let i = 20; i < 60; i += 1) {
+      insertCard.run(i, 5, 100, 2, 18, 0, 0)
+    }
+  }
+
+  const insertRev = db.prepare('INSERT INTO revlog (id, cid, ease, time, type) VALUES (?, ?, ?, ?, ?)')
+  const days = ['2026-12-17', '2026-12-18', '2026-12-19']
+  let offset = 0
+  for (const day of days) {
+    const [startMs] = studyDayBoundsMs(day, 480)
+    for (let i = 0; i < 6; i += 1) {
+      const ease = overload && i < 2 ? 1 : day === '2026-12-19' && i === 0 ? 1 : 3
+      const rtype = i < 2 ? 0 : 1
+      const cid = 11 + (i % 5)
+      insertRev.run(startMs + 3600_000 + offset * 1000, cid, ease, rtype === 0 ? 35000 : 18000, rtype)
+      offset += 1
+    }
+  }
+  db.close()
+}
+
+test('extractWordAndDef strictly ignores Private_Hook field 2+', () => {
+  const { word, shortDef } = extractWordAndDef(
+    '<b>ubiquitous</b>\x1f<div class="core-def">无处不在的</div>\x1fSECRET_HOOK_XYZ',
+  )
+  assert.equal(word, 'ubiquitous')
+  assert.equal(shortDef, '无处不在的')
+  assert.equal(shortDef.includes('SECRET_HOOK'), false)
+})
+
+test('unpacks stored, deflate, and zstd .colpkg archives and matches Python anki_adaptive.py', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-anki-test-'))
+  try {
+    const colPath = join(dir, 'collection.anki2')
+    buildFictionalCollection(colPath, { overload: false })
+    const rawSqlite = readFileSync(colPath)
+
+    // 1. Stored ZIP (collection.anki21)
+    const storedZip = makeSingleFileZip('collection.anki21', rawSqlite, 0)
+    const storedOut = extractSqliteFromArchive(storedZip)
+    assert.equal(storedOut.sourceName, 'collection.anki21')
+    assert.equal(storedOut.sqliteBytes.equals(rawSqlite), true)
+
+    // 2. Deflate ZIP (collection.anki21)
+    const deflateZip = makeSingleFileZip('collection.anki21', rawSqlite, 8)
+    const deflateOut = extractSqliteFromArchive(deflateZip)
+    assert.equal(deflateOut.sqliteBytes.equals(rawSqlite), true)
+
+    // 3. Zstd-compressed collection.anki21b inside Deflate ZIP
+    const zstdBytes = zstdCompressSync(rawSqlite)
+    const modernColpkg = makeSingleFileZip('collection.anki21b', zstdBytes, 8)
+    const modernOut = extractSqliteFromArchive(modernColpkg)
+    assert.equal(modernOut.sourceName, 'collection.anki21b')
+    assert.equal(modernOut.sqliteBytes.equals(rawSqlite), true)
+
+    // Analyze in JS
+    const jsResult = analyzeAnkiCollection(modernOut.sqliteBytes, {
+      latestDay: '2026-12-19',
+      tzOffsetMinutes: 480,
+      todayDayIndex: 18,
+      currentLimit: 8,
+      config: { ...DEFAULT_ADAPTIVE_CONFIG, target_deck: 'ExamVocab::Core' },
+    })
+
+    // Privacy check: Private_Hook must NEVER appear anywhere in output.
+    const serialized = JSON.stringify(jsResult)
+    assert.equal(serialized.includes('TOP_SECRET_PRIVATE_HOOK_NEVER_LEAK'), false)
+    assert.equal(jsResult.flagged_words.map((w) => w.word).includes('ubiquitous'), true)
+    assert.equal(jsResult.stubborn_words.map((w) => w.word).includes('ephemeral'), true)
+
+    // Cross-language parity check against Python integrations/ankiweb-sync/anki_adaptive.py
+    const pyScript = `
+import json, sys
+from datetime import date
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(join(ENGINE_ROOT, 'integrations', 'ankiweb-sync'))})
+from anki_adaptive import DEFAULT_CONFIG, extract_telemetry, compute_adaptive_decision
+cfg = dict(DEFAULT_CONFIG)
+cfg["target_deck"] = "ExamVocab::Core"
+tel = extract_telemetry(Path(${JSON.stringify(colPath)}), date(2026, 12, 19), cfg, today_day_index=18, current_limit=8)
+dec = compute_adaptive_decision(tel, cfg)
+print(json.dumps(dec, ensure_ascii=False))
+`
+    const pyJson = execFileSync('python', ['-c', pyScript], { encoding: 'utf8' })
+    const pyDecision = JSON.parse(pyJson)
+
+    assert.equal(jsResult.decision.recommended_limit, pyDecision.recommended_limit)
+    assert.equal(jsResult.decision.raw_target, pyDecision.raw_target)
+    assert.equal(jsResult.decision.bounded_target, pyDecision.bounded_target)
+    assert.equal(jsResult.decision.regime, pyDecision.regime)
+    assert.ok(Math.abs(jsResult.decision.eff_again_rate - pyDecision.eff_again_rate) <= 1e-4)
+    assert.equal(jsResult.decision.est_review_minutes, pyDecision.est_review_minutes)
+    assert.equal(jsResult.decision.free_minutes, pyDecision.free_minutes)
+    assert.equal(jsResult.decision.red_flag_capped, pyDecision.red_flag_capped)
+    assert.equal(jsResult.decision.telemetry.avg_sec_per_review_card, pyDecision.telemetry.avg_sec_per_review_card)
+    assert.equal(jsResult.decision.telemetry.avg_sec_per_new_card, pyDecision.telemetry.avg_sec_per_new_card)
+    assert.equal(jsResult.decision.telemetry.tomorrow_due_reviews, pyDecision.telemetry.tomorrow_due_reviews)
+    assert.equal(jsResult.decision.telemetry.red_flagged, pyDecision.telemetry.red_flagged)
+
+    // Overload brake case parity
+    const overloadCol = join(dir, 'overload.anki2')
+    buildFictionalCollection(overloadCol, { overload: true })
+    const overloadJs = analyzeAnkiCollection(readFileSync(overloadCol), {
+      latestDay: '2026-12-19',
+      tzOffsetMinutes: 480,
+      todayDayIndex: 18,
+      currentLimit: 10,
+      config: { ...DEFAULT_ADAPTIVE_CONFIG, target_deck: 'ExamVocab::Core' },
+    })
+    assert.equal(overloadJs.decision.overload_brake, true)
+    assert.equal(overloadJs.decision.recommended_limit, 0)
+    assert.match(overloadJs.decision.reason, /设为 0/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('parses TSV/CSV ignoring col 2+ and exports Anki bulk-update TSV', () => {
+  const input = 'Word\tMeaning\tPrivate\nubiquitous\t无处不在的\tSECRET_COL\nephemeral\t短暂的\tSECRET_2\n'
+  const words = parseVocabDelimited(input)
+  assert.equal(words.length, 2)
+  assert.equal(words[0].word, 'ubiquitous')
+  assert.equal(JSON.stringify(words).includes('SECRET_'), false)
+
+  const exported = exportAnkiUpdateTsv([{ word: 'ephemeral', meaning: '短暂的', mnemonic: '一飞\t没了\n真好记' }])
+  assert.match(exported, /^#separator:tab/m)
+  assert.match(exported, /^ephemeral\t短暂的\t一飞 没了 真好记$/m)
+})

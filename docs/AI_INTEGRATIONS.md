@@ -9,15 +9,15 @@
 
 ## 两套云端接入方案一览
 
-| 维度 | 方案 A：Gemini 原生全谷歌桥接（推荐） | 方案 B：ChatGPT / OpenAI / Codex 接入 | 方案 C：纯本地 CLI |
-| :--- | :--- | :--- | :--- |
-| **适用人群** | Google AI Pro / 原生 Gemini 网页与手机 App 用户 | ChatGPT Plus/Pro（带 GitHub 连接器 / Scheduled）或 Codex 用户 | 偏好离线、命令行与任意本地/第三方模型用户 |
-| **大模型成本** | 复用现有 Gemini 订阅，**零付费 Developer API** | 复用现有 ChatGPT / Codex 订阅 | 零 API 成本（纯 Python 标准库） |
-| **手机端读写通道** | **第一方 Google Drive（只读镜像）+ Gmail 草稿（上行）**，零第三方远程 MCP | GitHub Connector / Custom Action 直接读写 `inbox/` 与 `outbox/` | 本机命令行 `python -m scripts.study` |
-| **后台同步机制** | 个人账号免费 **Google Apps Script V8**（每 5 分钟单向同步，Drive v3 原地快写） | 直连 GitHub REST / GitHub Actions | 本地 Git 手动或定时同步 |
-| **安全边界** | 零 GCP 绑卡、零 Service Account、零公网 `doPost`、单仓 Fine-Grained PAT + 本地白名单校验 | 私有仓受控权限 + Actions 单写入并发锁 | 全本地文件系统 |
-| **夜间定性复盘** | Gemini Scheduled Actions（如每天 02:00）读 Drive 账本 → 存 `[POSTGRAD-REVIEW]` 草稿 → Apps Script 原子提交 | ChatGPT Scheduled Task 读 GitHub 账本 → 原子发布 `analysis/daily/` 与 `learner_context.md` | 本地或自定义脚本运行 |
-| **直接复制模板** | 👉 [integrations/google-native-bridge/](../integrations/google-native-bridge/) | 👉 [skills/study-tutor/SKILL.md](../skills/study-tutor/SKILL.md) + [日常复盘指南](EVERYDAY_LEARNING.md) | 👉 [首次接入指南](GETTING_STARTED.md) |
+| 维度 | 方案 A：Gemini 原生全谷歌桥接（推荐） | 方案 B：ChatGPT / OpenAI / Codex 接入 | 方案 C：纯本地 CLI | 方案 D：DSH Go 安卓原生插件（`dsh-go-study`） |
+| :--- | :--- | :--- | :--- | :--- |
+| **适用人群** | Google AI Pro / 原生 Gemini 网页与手机 App 用户 | ChatGPT Plus/Pro（带 GitHub 连接器 / Scheduled）或 Codex 用户 | 偏好离线、命令行与任意本地/第三方模型用户 | **DSH Go 安卓新手**（不想折腾 GitHub / 定时任务） |
+| **大模型成本** | 复用现有 Gemini 订阅，**零付费 Developer API** | 复用现有 ChatGPT / Codex 订阅 | 零 API 成本（纯 Python 标准库） | 复用 DSH Go 已配模型（长按存记忆/查记忆/导入 Anki 零 Token） |
+| **手机端读写通道** | **第一方 Google Drive（只读镜像）+ Gmail 草稿（上行）**，零第三方远程 MCP | GitHub Connector / Custom Action 直接读写 `inbox/` 与 `outbox/` | 本机命令行 `python -m scripts.study` | **纯本机进程内 Node 24 插件**（零 MCP、不断连、原生胶囊/面板/菜单） |
+| **后台同步机制** | 个人账号免费 **Google Apps Script V8**（每 5 分钟单向同步，Drive v3 原地快写） | 直连 GitHub REST / GitHub Actions | 本地 Git 手动或定时同步 | 本机 10ms 原子落盘；空闲 2 分钟 / 跨日首次活跃自动整理画像 |
+| **安全边界** | 零 GCP 绑卡、零 Service Account、零公网 `doPost`、单仓 Fine-Grained PAT + 本地白名单校验 | 私有仓受控权限 + Actions 单写入并发锁 | 全本地文件系统 | 零网络、零子进程、零第三方依赖；Anki `.colpkg` 严格只读跳过 `Private_Hook` |
+| **夜间定性复盘** | Gemini Scheduled Actions（如每天 02:00）读 Drive 账本 → 存 `[POSTGRAD-REVIEW]` 草稿 → Apps Script 原子提交 | ChatGPT Scheduled Task 读 GitHub 账本 → 原子发布 `analysis/daily/` 与 `learner_context.md` | 本地或自定义脚本运行 | 空闲/跨日自动整理或面板一键「整理最新记忆」 |
+| **直接复制模板** | 👉 [integrations/google-native-bridge/](../integrations/google-native-bridge/) | 👉 [skills/study-tutor/SKILL.md](../skills/study-tutor/SKILL.md) + [日常复盘指南](EVERYDAY_LEARNING.md) | 👉 [首次接入指南](GETTING_STARTED.md) | 👉 [integrations/dsh-go-plugin/](../integrations/dsh-go-plugin/) |
 
 ---
 

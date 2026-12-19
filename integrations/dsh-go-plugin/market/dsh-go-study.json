@@ -1,0 +1,31 @@
+{
+  "name": "dsh-go-study",
+  "version": "0.1.0",
+  "title": {
+    "zh": "学习搭子 · 背单词/错题本/Anki",
+    "en": "Study Buddy · Vocab, Errors & Anki"
+  },
+  "summary": {
+    "zh": "装完即用的手机学习记忆与背词助手：跨聊天记住你的学习进度，做错题自动帮你揪错因、攒成常犯错因本，下次刷题主动提醒；自带生词本与红旗助记重写，支持直接导入 AnkiDroid 备份（.colpkg/.tsv）挑出总忘词与红旗词、给出次日新词限额建议并导回更新。纯本机运行零配置不断连，适合考研、考公、四六级、雅思及各类长期自学。",
+    "en": "Zero-config on-device study memory and vocab companion for DSH Go: remembers your progress across chats, tracks recurring mistake causes with one-tap practice, includes a vocab notebook with red-flag mnemonic rewrites, and reads AnkiDroid .colpkg/.tsv backups locally (read-only, skips personal mnemonic fields) to suggest tomorrow's new-card limit, surface stubborn/flagged words, and export TSV updates. Runs fully offline with no MCP server or GitHub setup."
+  },
+  "category": "memory",
+  "tags": [
+    "long-memory",
+    "android",
+    "import",
+    "research"
+  ],
+  "keywords": [
+    "背单词",
+    "错题本",
+    "考研",
+    "Anki",
+    "英语",
+    "刷题",
+    "复习",
+    "遗忘曲线"
+  ],
+  "screenshots": [],
+  "homepage": "https://github.com/wysking/postgrad-study-engine"
+}
