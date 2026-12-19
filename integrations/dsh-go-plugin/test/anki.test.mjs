@@ -233,13 +233,29 @@ test('discoverAnkiFile respects priority order and readAnkiFileSnapshot parses t
     mkdirSync(join(dir, 'fallback'), { recursive: true })
     mkdirSync(backups, { recursive: true })
 
-    // No files yet
-    const empty = discoverAnkiFile({ directPaths: [direct1, direct2], scanDirs: [backups] })
-    assert.equal(empty.found, false)
+    // No files yet and no storage markers -> storage_not_mounted
+    const unmounted = discoverAnkiFile({ storageRoots: [join(dir, 'empty-root')], directPaths: [direct1, direct2], scanDirs: [backups] })
+    assert.equal(unmounted.found, false)
+    assert.equal(unmounted.reason, 'storage_not_mounted')
 
-    // Backup directory picks newest .colpkg/.apkg/.anki2 and skips -wal/-shm
+    // Storage mounted (Download exists) but empty -> not_found
+    const mountedRoot = join(dir, 'mounted-root')
+    mkdirSync(join(mountedRoot, 'Download'), { recursive: true })
+    const notFound = discoverAnkiFile({ storageRoots: [mountedRoot], directPaths: [direct1, direct2], scanDirs: [backups] })
+    assert.equal(notFound.found, false)
+    assert.equal(notFound.reason, 'not_found')
+
+    // Storage mounted with Android/data directory present -> android_data_restricted
+    mkdirSync(join(mountedRoot, 'Android', 'data'), { recursive: true })
+    const restricted = discoverAnkiFile({ storageRoots: [mountedRoot], directPaths: [direct1, direct2], scanDirs: [backups] })
+    assert.equal(restricted.found, false)
+    assert.equal(restricted.reason, 'android_data_restricted')
+
+    // Backup directory picks newest .colpkg/.apkg/.anki2 (including /anki/i subfolder) and skips -wal/-shm
     const oldBk = join(backups, 'old.colpkg')
-    const newBk = join(backups, 'new.apkg')
+    const subDir = join(backups, 'AnkiExport')
+    mkdirSync(subDir, { recursive: true })
+    const newBk = join(subDir, 'new.apkg')
     const colPath = join(dir, 'src.anki2')
     buildFictionalCollection(colPath)
     const rawSqlite = readFileSync(colPath)

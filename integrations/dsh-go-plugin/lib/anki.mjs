@@ -25,14 +25,24 @@ const CORE_DEF_RE = /<div\s+class="core-def">([\s\S]*?)<\/div>/i
 const TAG_RE = /<[^>]+>/g
 
 export const DEFAULT_ANKI_SCAN_CONFIG = Object.freeze({
+  storageRoots: Object.freeze(['/sdcard', '/storage/emulated/0']),
   directPaths: Object.freeze([
     '/sdcard/AnkiDroid/collection.anki2',
+    '/sdcard/AnkiDroid/collection.anki21',
+    '/storage/emulated/0/AnkiDroid/collection.anki2',
+    '/storage/emulated/0/AnkiDroid/collection.anki21',
     '/sdcard/Android/data/com.ichi2.anki/files/AnkiDroid/collection.anki2',
+    '/sdcard/Android/data/com.ichi2.anki/files/AnkiDroid/collection.anki21',
+    '/storage/emulated/0/Android/data/com.ichi2.anki/files/AnkiDroid/collection.anki2',
+    '/storage/emulated/0/Android/data/com.ichi2.anki/files/AnkiDroid/collection.anki21',
   ]),
   scanDirs: Object.freeze([
     '/sdcard/AnkiDroid/backups',
+    '/storage/emulated/0/AnkiDroid/backups',
     '/sdcard/Download',
+    '/storage/emulated/0/Download',
     '/sdcard/Documents',
+    '/storage/emulated/0/Documents',
   ]),
   extensions: Object.freeze(['.colpkg', '.apkg', '.anki2']),
 })
@@ -257,12 +267,46 @@ function isReadableAnkiCandidate(filePath, allowedExts) {
   return st
 }
 
+function isReadableDir(dirPath) {
+  try {
+    const st = statSync(dirPath)
+    if (!st.isDirectory()) return false
+    readdirSync(dirPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function detectStorageState(storageRoots) {
+  let storageMounted = false
+  let hasAndroidData = false
+  for (const root of storageRoots) {
+    for (const marker of ['Download', 'Documents', 'DCIM', 'Android']) {
+      const candidate = join(root, marker)
+      if (isReadableDir(candidate)) {
+        storageMounted = true
+        if (marker === 'Android') {
+          try {
+            if (statSync(join(candidate, 'data')).isDirectory()) hasAndroidData = true
+          } catch {
+            // Android/data may be hidden or restricted.
+          }
+        }
+      }
+    }
+  }
+  return { storageMounted, hasAndroidData }
+}
+
 /**
  * Auto-discover AnkiDroid collection or latest exported backup in priority order.
  * Only probes read-only access and never modifies source files.
+ * Returns a precise `reason` when nothing is found so the UI can give actionable guidance.
  */
 export function discoverAnkiFile(options = {}) {
   const cfg = { ...DEFAULT_ANKI_SCAN_CONFIG, ...options }
+  const storageRoots = Array.isArray(cfg.storageRoots) ? cfg.storageRoots : DEFAULT_ANKI_SCAN_CONFIG.storageRoots
   const directPaths = Array.isArray(cfg.directPaths) ? cfg.directPaths : []
   const scanDirs = Array.isArray(cfg.scanDirs) ? cfg.scanDirs : []
   const exts = (Array.isArray(cfg.extensions) ? cfg.extensions : DEFAULT_ANKI_SCAN_CONFIG.extensions).map((e) =>
@@ -290,6 +334,25 @@ export function discoverAnkiFile(options = {}) {
   }
 
   let best = null
+  const considerCandidate = (fullPath, entryName) => {
+    try {
+      const st = isReadableAnkiCandidate(fullPath, exts)
+      if (!st) return
+      if (!best || st.mtimeMs > best.mtimeMs) {
+        best = {
+          found: true,
+          path: fullPath,
+          name: entryName,
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          sourceKind: 'backup',
+        }
+      }
+    } catch (err) {
+      if (err?.code === 'EACCES' || err?.code === 'EPERM') sandboxBlocked = true
+    }
+  }
+
   for (const dir of scanDirs) {
     checkedPaths.push(dir)
     let entries
@@ -300,29 +363,32 @@ export function discoverAnkiFile(options = {}) {
       continue
     }
     for (const entry of entries) {
-      if (!entry.isFile()) continue
       const fullPath = join(dir, entry.name)
-      try {
-        const st = isReadableAnkiCandidate(fullPath, exts)
-        if (!st) continue
-        if (!best || st.mtimeMs > best.mtimeMs) {
-          best = {
-            found: true,
-            path: fullPath,
-            name: entry.name,
-            mtimeMs: st.mtimeMs,
-            size: st.size,
-            sourceKind: 'backup',
+      if (entry.isFile()) {
+        considerCandidate(fullPath, entry.name)
+      } else if (entry.isDirectory() && /anki/i.test(entry.name)) {
+        try {
+          const subEntries = readdirSync(fullPath, { withFileTypes: true })
+          for (const sub of subEntries) {
+            if (sub.isFile()) considerCandidate(join(fullPath, sub.name), sub.name)
           }
+        } catch (err) {
+          if (err?.code === 'EACCES' || err?.code === 'EPERM') sandboxBlocked = true
         }
-      } catch (err) {
-        if (err?.code === 'EACCES' || err?.code === 'EPERM') sandboxBlocked = true
       }
     }
   }
 
   if (best) return best
-  return { found: false, sandboxBlocked, checkedPaths }
+
+  const { storageMounted, hasAndroidData } = detectStorageState(storageRoots)
+  let reason = 'not_found'
+  if (!storageMounted) {
+    reason = 'storage_not_mounted'
+  } else if (sandboxBlocked || hasAndroidData) {
+    reason = 'android_data_restricted'
+  }
+  return { found: false, reason, sandboxBlocked, storageMounted, checkedPaths }
 }
 
 function normalizeDeckName(raw) {

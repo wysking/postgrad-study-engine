@@ -1,13 +1,13 @@
 {
   "name": "dsh-go-study",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "title": {
-    "zh": "学习搭子 · 闪卡背词与错因本",
-    "en": "Study Buddy · Flashcards & Errors"
+    "zh": "学习搭子 · 自动归档错因与闪卡背词",
+    "en": "Study Buddy · Auto-Archive & Flashcards"
   },
   "summary": {
-    "zh": "点开即用的本地学习小工具：内置四六级、考研、雅思托福、日常职场 4 套高频词包，原地翻面背词（认识/忘了/划红旗换助记）不耗额度；做完题点「记错题」后台静默提炼错因落盘，空白对话直接弹原生表单随手记，旧错因一键「已改掉」或「出同类题」；有 AnkiDroid 的话支持一键自动扫盘直连与增量同步。记录都存在手机本地，不联网。",
-    "en": "Zero-config local study companion for DSH Go: built-in word packs (CET, Grad Exam, IELTS/TOEFL, Daily/Work) with a zero-token flashcard deck, silent background error-cause logging from recent chats (or an inline native form on blank chats), one-tap resolve or targeted practice, and optional one-tap AnkiDroid auto-scan sync. Everything stays on your phone, offline."
+    "zh": "装完即用的本地学习搭子：聊天里做完题、问完错题，每轮结束自动静默归档进度与错因（闲聊自动跳过），不用自己填表；内置四六级、考研、雅思托福、日常职场 4 套高频词包，原地翻面背词（认识/忘了/划红旗换助记）不耗额度；支持 AnkiDroid 只读扫盘直连与精准权限提示（不乱跳文件夹）。记录全在手机本地，不联网。",
+    "en": "Zero-config local study buddy for DSH Go: automatically archives study progress and mistake causes after each finished chat turn (skips casual chatter, no manual forms); built-in word packs (CET, Grad Exam, IELTS/TOEFL, Daily/Work) with a zero-token flashcard deck; and read-only AnkiDroid auto-scan sync with clear mount/permission guidance. All data stays offline on your phone."
   },
   "category": "memory",
   "tags": [

@@ -282,12 +282,14 @@ export function createStudyStore(options = {}) {
       processed_record_ids: [],
       last_review_day: null,
       last_review_at: null,
+      archived_sessions: {},
     })
     return {
       schema_version: SCHEMA_VERSION,
       processed_record_ids: Array.isArray(data?.processed_record_ids) ? data.processed_record_ids : [],
       last_review_day: typeof data?.last_review_day === 'string' ? data.last_review_day : null,
       last_review_at: typeof data?.last_review_at === 'string' ? data.last_review_at : null,
+      archived_sessions: isPlainObject(data?.archived_sessions) ? data.archived_sessions : {},
     }
   }
 
@@ -815,9 +817,39 @@ export function createStudyStore(options = {}) {
       processed_record_ids: nextIds,
       last_review_day: day,
       last_review_at: nowFn().toISOString(),
+      archived_sessions: cursor.archived_sessions,
     })
     notify()
     return { day, processed_count: nextIds.length }
+  }
+
+  function getSessionArchiveSeq(sessionId) {
+    const key = String(sessionId || '').trim()
+    if (!key) return 0
+    const raw = loadCursorState().archived_sessions[key]
+    return Number.isInteger(raw) && raw >= 0 ? raw : 0
+  }
+
+  function setSessionArchiveSeq(sessionId, seq) {
+    const key = String(sessionId || '').trim()
+    if (!key || !Number.isInteger(seq) || seq < 0) return
+    ensureLayout()
+    const cursor = loadCursorState()
+    const nextMap = { ...cursor.archived_sessions, [key]: seq }
+    const entries = Object.entries(nextMap)
+    if (entries.length > 100) {
+      const trimmed = Object.fromEntries(entries.slice(-100))
+      cursor.archived_sessions = trimmed
+    } else {
+      cursor.archived_sessions = nextMap
+    }
+    writeJsonAtomic(paths.cursor, {
+      schema_version: SCHEMA_VERSION,
+      processed_record_ids: cursor.processed_record_ids,
+      last_review_day: cursor.last_review_day,
+      last_review_at: cursor.last_review_at,
+      archived_sessions: cursor.archived_sessions,
+    })
   }
 
   function getStats() {
@@ -901,6 +933,8 @@ export function createStudyStore(options = {}) {
     clearAnkiSource,
     getLearnerContext,
     getReviewCursor,
+    getSessionArchiveSeq,
+    setSessionArchiveSeq,
     pendingReviewRecords,
     needsCrossDayReview,
     saveDailyReview,

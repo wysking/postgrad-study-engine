@@ -17,6 +17,7 @@ import {
 import { buildStudyPromptBlock, DEFAULT_PROMPT_BUDGET } from './prompt.mjs'
 import {
   consolidateMemory,
+  createAutoArchiver,
   createAutoReviewer,
   extractMistakeFromDialogue,
   extractRecentDialogue,
@@ -204,13 +205,23 @@ export function apply(ctx, options = {}) {
   // 1. Register the 3 core tools + read-only tool cards.
   registerStudyTools(ctx, store)
 
-  // 2. Idle & cross-day memory consolidation (no background cron required).
+  // 2. Idle & cross-day memory consolidation + automatic per-turn archiving.
   const autoReviewer = createAutoReviewer(store, ctx, autoEnabled, {
     idleDelayMs: options.idleDelayMs,
     minPending: options.minPendingForIdle,
   })
-  ctx.effect(() => () => autoReviewer.dispose())
-  ctx.on('session/event', () => autoReviewer.notifyActivity())
+  const autoArchiver = createAutoArchiver(store, ctx, () => options.autoArchive !== false, {
+    debounceMs: options.archiveDebounceMs,
+    autoReviewer,
+  })
+  ctx.effect(() => () => {
+    autoArchiver.dispose()
+    autoReviewer.dispose()
+  })
+  ctx.on('session/event', (session, event) => {
+    autoReviewer.notifyActivity()
+    autoArchiver.onSessionEvent(session, event)
+  })
 
   // 3. Optional system-prompt memory block.
   ctx.inject(['systemPrompt'], (sctx) => {
@@ -342,6 +353,47 @@ export function apply(ctx, options = {}) {
       view: (scope, caps) => memoryPanelView(store, scope, caps),
       data: (_scope, emit, caps) => watch(() => emit(memoryPanelData(store, caps?.locale))),
       actions: {
+        'archive-now': (scope, event) => {
+          const en = isEnglish(event?.locale)
+          let session
+          try {
+            session = ctx.get('sessions')?.get?.(scope?.sessionId)
+          } catch {
+            session = undefined
+          }
+          if (!session || typeof session.snapshotEvents !== 'function') {
+            return { toast: en ? 'Chat once first, then it saves automatically' : '先在聊天里做道题，聊完会自动记进来' }
+          }
+          const events = session.snapshotEvents()
+          const dialogue = extractRecentDialogue(events, 8)
+          if (!dialogue.hasSubstantiveChat) {
+            return { toast: en ? 'No practice chat yet in this session' : '当前对话还没做题，聊完会自动归档' }
+          }
+          return {
+            pending: { label: en ? 'Archiving chat…' : '正在整理刚才的题…', timeoutMs: 45_000 },
+            result: async (signal) => {
+              const res = await autoArchiver.archiveSession(session, { force: true, signal })
+              if (res.status === 'archived') {
+                const countText = en
+                  ? `Saved ${res.addedMistakes} mistake(s), ${res.addedWords} word(s)`
+                  : res.firstMistakeTitle
+                    ? shortText(`已归档错因：${res.firstMistakeTitle}`, 40)
+                    : '已自动归档这次学习内容'
+                return [
+                  { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale) },
+                  { type: 'toast', text: countText },
+                ]
+              }
+              if (res.status === 'irrelevant') {
+                return { toast: en ? 'No study items found in this chat' : '这段对话像日常闲聊，没记进错因本' }
+              }
+              if (res.status === 'no_model') {
+                return { toast: en ? 'No default model configured yet' : '还没配默认模型，暂时无法自动提炼' }
+              }
+              return { toast: en ? 'Nothing new to archive right now' : '暂时没有新内容可归档' }
+            },
+          }
+        },
         'add-mistake': (_scope, event) => {
           const en = isEnglish(event?.locale)
           const values = event?.value?.values || {}
@@ -601,13 +653,30 @@ export function apply(ctx, options = {}) {
             }
           }
 
+          if (discovered.reason === 'storage_not_mounted') {
+            ui.ankiHint = en
+              ? 'Phone storage is not mounted yet. Turn on "Access phone files" in DSH Go settings, restart the engine, and tap Connect AnkiDroid again.'
+              : '还没开手机存储权限。去 DSH Go 设置打开「访问手机文件」并重启引擎，再点一次「一键连 AnkiDroid」。'
+            return [
+              { type: 'refresh', id: 'anki-vocab' },
+              { type: 'toast', text: en ? 'Enable phone file access first' : '请先在设置打开「访问手机文件」' },
+            ]
+          }
+          if (discovered.reason === 'android_data_restricted') {
+            ui.ankiHint = en
+              ? 'Storage is mounted, but Android restricts AnkiDroid’s private Android/data folder. Export a .colpkg to Download once (or use /sdcard/AnkiDroid), then tap Connect again.'
+              : '已连上手机存储，但系统隔离了新版 AnkiDroid 私有目录。在 AnkiDroid 导出一次合集包到下载目录（或改存 /sdcard/AnkiDroid），再点这里就能自动直连。'
+            return [
+              { type: 'refresh', id: 'anki-vocab' },
+              { type: 'toast', text: en ? 'System blocks Android/data folder' : '系统隔离了私有目录，请看下方提示' },
+            ]
+          }
           ui.ankiHint = en
-            ? 'No AnkiDroid database found. Pick a backup manually, or export once to Download / enable legacy folder for one-tap sync.'
-            : '没扫到 AnkiDroid 数据库。可先手动选文件；在 AnkiDroid 导出一次到下载目录，或开启旧版目录后就能一键直连。'
+            ? 'No AnkiDroid database or backup found in storage yet. Export a .colpkg to Download and tap Connect again, or tap Pick file below.'
+            : '手机存储里还没找到 AnkiDroid 牌库或备份。导出一次 .colpkg 到下载目录后点这里即可自动识别，或点下面「手动选文件」。'
           return [
             { type: 'refresh', id: 'anki-vocab' },
-            { type: 'toast', text: en ? 'Pick your Anki backup file' : '没扫到数据库，请选一次备份文件' },
-            { type: 'pickFile', action: 'anki-selected', maxFiles: 1 },
+            { type: 'toast', text: en ? 'No Anki backup found in storage' : '还没找到 Anki 备份，请看下方提示' },
           ]
         },
         'pick-anki': () => ({ type: 'pickFile', action: 'anki-selected', maxFiles: 1 }),

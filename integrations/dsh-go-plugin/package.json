@@ -1,7 +1,7 @@
 {
   "name": "dsh-go-study",
-  "version": "0.2.0",
-  "description": "学习搭子：装完即用的 DSH Go 原生背单词闪卡、错因本与 AnkiDroid 同步助手，数据全存手机本地，不联网。",
+  "version": "0.2.1",
+  "description": "学习搭子：做完题每轮自动归档错因与进度，自带四套高频词包原地闪卡背词与 AnkiDroid 只读直连，数据全存手机本地，不联网。",
   "author": "Postgrad Study Engine contributors",
   "license": "MIT",
   "type": "module",

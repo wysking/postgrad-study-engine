@@ -10,8 +10,10 @@ import test from 'node:test'
 import { buildStudyPromptBlock } from '../lib/prompt.mjs'
 import {
   consolidateMemory,
+  createAutoArchiver,
   extractMistakeFromDialogue,
   extractRecentDialogue,
+  hasStudyRememberCall,
   rewriteFlaggedMnemonics,
   rewriteSingleMnemonic,
 } from '../lib/reviewer.mjs'
@@ -249,7 +251,7 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
   assert.equal(mod.inject.includes('dshGo'), false)
 
   const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.2.0')
+  assert.equal(pkg.version, '0.2.1')
   assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
 
   const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-host-'))
@@ -313,6 +315,14 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
       autoConsolidate: false,
       ankiScanConfig: { directPaths: [autoAnkiPath], scanDirs: [] },
     })
+
+    // 0. Empty study-memory screen is a calm emptyState with archive-now, NOT a giant open form.
+    const emptyStore = createStudyStore({ rootDir: dir })
+    const memEmptyView = memoryPanelView(emptyStore, {}, { locale: 'zh-CN', features: ['files'] })
+    assert.equal(memEmptyView.children[0].type, 'emptyState')
+    assert.equal(memEmptyView.children[0].action.action, 'archive-now')
+    assert.equal(memEmptyView.children[1].type, 'collapsible')
+    assert.equal(memEmptyView.children[1].expanded, false)
 
     // 1. Blank chat log-mistake opens native form directly.
     const blankRes = actions.get('log-mistake')({ sessionId: 'chat-empty' }, { locale: 'zh-CN' })
@@ -418,6 +428,75 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
     const vocLegacy = vocabPanelView(store, {}, { locale: 'zh-CN', components: ['stack', 'row', 'text'] })
     assert.equal(memLegacy.v, undefined)
     assert.equal(vocLegacy.v, undefined)
+
+    // 10. Auto-archiver skips study_remember turns, ignores chatter, and archives real practice on turn/end.
+    const archiveEvents = [
+      { type: 'user/message', surfaceOp: 'append', data: { content: [{ type: 'text', text: '这道概率题条件概率我算反了' }] } },
+      { type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: '分母应该是已知事件 B 的概率，而不是 A。' }] } } },
+    ]
+    assert.equal(
+      hasStudyRememberCall([{ type: 'tool/call', data: { name: 'study_remember' } }]),
+      true,
+    )
+    const archiver = createAutoArchiver(store, {}, () => true, { debounceMs: 5 })
+    const fakeChatterSession = {
+      id: 'sess-chatter',
+      snapshotEvents: () => [
+        { type: 'user/message', surfaceOp: 'append', data: { content: [{ type: 'text', text: '今天北京天气怎么样，明天会下雨吗？' }] } },
+        { type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: '今天晴朗微风，适合出门散步，预计不会下雨。' }] } } },
+      ],
+    }
+    const beforeMistakes = store.getStats().activeMistakes
+    const chatterRes = await archiver.archiveSession(fakeChatterSession, {
+      route: makeFakeRoute('{"relevant":false}'),
+    })
+    assert.equal(chatterRes.status, 'irrelevant')
+    assert.equal(store.getStats().activeMistakes, beforeMistakes)
+
+    const fakeStudySession = { id: 'sess-study', snapshotEvents: () => archiveEvents }
+    const studyRes = await archiver.archiveSession(fakeStudySession, {
+      route: makeFakeRoute(
+        '{"relevant":true,"record":{"topic":"条件概率","subject":"math","summary":"条件概率分母取错，纠正后理解"},"mistakes":[{"title":"条件概率分母写反","detail":"P(A|B) 分母是 P(B)","subject":"math"}],"words":[{"word":"conditional","meaning":"条件的","mnemonic":"con + dition 条件"}]}',
+      ),
+    })
+    assert.equal(studyRes.status, 'archived')
+    assert.equal(studyRes.addedMistakes, 1)
+    assert.equal(studyRes.addedWords, 1)
+    assert.equal(store.getSessionArchiveSeq('sess-study'), 2)
+
+    // Repeat call with unchanged seq should return empty (no duplicate LLM call).
+    const repeatRes = await archiver.archiveSession(fakeStudySession, {
+      route: makeFakeRoute('{"relevant":true}'),
+    })
+    assert.equal(repeatRes.status, 'empty')
+    archiver.dispose()
+
+    // 11. sync-anki MUST NEVER emit pickFile when no deck is found; gives inline diagnostic instead.
+    const isolatedDir = mkdtempSync(join(tmpdir(), 'dsh-go-study-noscan-'))
+    try {
+      const isoActions = new Map()
+      const isoPanels = new Map()
+      const isoCtx = makeMockCtx({
+        tools: { register: () => () => {} },
+        dshGo: {
+          on: (id, fn) => isoActions.set(id, fn),
+          panel: (id, def) => isoPanels.set(id, def),
+          strip: () => () => {},
+          readPickedFile: () => Buffer.alloc(0),
+        },
+      })
+      mod.apply(isoCtx, {
+        storeRoot: isolatedDir,
+        autoConsolidate: false,
+        ankiScanConfig: { storageRoots: [join(isolatedDir, 'none')], directPaths: [], scanDirs: [] },
+      })
+      const noDeckSync = isoPanels.get('anki-vocab').actions['sync-anki']({ sessionId: 's2' }, { locale: 'zh-CN' })
+      assert.equal(Array.isArray(noDeckSync), true)
+      assert.equal(noDeckSync.some((e) => e.type === 'pickFile'), false)
+      assert.match(noDeckSync.find((e) => e.type === 'toast').text, /访问手机文件/)
+    } finally {
+      rmSync(isolatedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
 
     for (const cleanup of ctx.effects) cleanup()
   } finally {

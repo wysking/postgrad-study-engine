@@ -20,7 +20,14 @@ function shortText(text, maxChars) {
 function supportsV2Layout(caps) {
   if (!Array.isArray(caps?.components)) return true
   const set = new Set(caps.components)
-  return set.has('tabs') && set.has('collapsible') && set.has('form') && set.has('textField') && set.has('chips')
+  return (
+    set.has('tabs') &&
+    set.has('collapsible') &&
+    set.has('emptyState') &&
+    set.has('form') &&
+    set.has('textField') &&
+    set.has('chips')
+  )
 }
 
 export function isMemoryEmpty(store) {
@@ -391,25 +398,24 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
       style: { gap: 'M', padding: 'S' },
       children: [
         {
-          type: 'stack',
-          style: { card: 'tinted', background: 'accent', padding: 'M', gap: 'S' },
-          children: [
-            {
-              type: 'text',
-              text: en ? 'Jot down a mistake' : '随手记一条错因',
-              style: { size: 'subtitle', weight: 'semibold' },
-            },
-            {
-              type: 'text',
-              text: en
-                ? 'Saves right on your phone with zero chat messages. After chatting a question, tapping Log error summarizes it automatically.'
-                : '聊完题点「记错题」会自动提炼；空白对话也能直接在这里记下来，不发消息、不耗额度。',
-              tone: 'muted',
-              style: { size: 'caption' },
-            },
-          ],
+          type: 'emptyState',
+          icon: 'book',
+          title: en ? 'Auto-saved after practice' : '做完题会自动归档',
+          message: en
+            ? 'Just practice in chat. Each finished turn saves mistakes and progress automatically — no forms to fill.'
+            : '正常在聊天里刷题、问错题就行，每轮聊完自动提炼错因和进度，不用自己填表。',
+          action: {
+            label: en ? 'Archive this chat' : '整理刚才聊的题',
+            icon: 'sparkle',
+            action: 'archive-now',
+          },
         },
-        buildMistakeForm(en),
+        {
+          type: 'collapsible',
+          label: en ? 'Add one manually?' : '想手动补记一条？',
+          expanded: false,
+          children: [buildMistakeForm(en)],
+        },
         {
           type: 'text',
           text: en ? 'All notes stay local on your phone.' : '记录都存在手机本地，不联网。',
@@ -665,7 +671,25 @@ function buildAnkiTabChildren(store, en, canPick, uiState) {
   const stats = store.getStats()
   const isLinked = stats.ankiImported || Boolean(stats.ankiSourcePath)
   const hintNode = uiState?.ankiHint
-    ? [{ type: 'text', text: { $: 'data.ankiHint' }, tone: 'muted', style: { size: 'caption' } }]
+    ? [
+        {
+          type: 'stack',
+          style: { card: 'surface', padding: 'M', gap: 'S' },
+          children: [
+            {
+              type: 'text',
+              text: en ? 'Why auto-scan missed' : '没扫到，原因在这里',
+              style: { size: 'body', weight: 'semibold' },
+            },
+            {
+              type: 'text',
+              text: { $: 'data.ankiHint' },
+              tone: 'muted',
+              style: { size: 'caption' },
+            },
+          ],
+        },
+      ]
     : []
 
   if (isLinked) {
