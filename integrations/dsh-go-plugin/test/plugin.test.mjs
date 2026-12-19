@@ -251,7 +251,7 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
   assert.equal(mod.inject.includes('dshGo'), false)
 
   const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.2.1')
+  assert.equal(pkg.version, '0.2.2')
   assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
 
   const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-host-'))

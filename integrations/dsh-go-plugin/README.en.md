@@ -4,7 +4,7 @@
 
 A zero-config native **DSH Go** study plugin: flashcards, error-cause tracking, long-term memory, and optional AnkiDroid sync — all inside native panels, stored locally on your phone with no network calls.
 
-## What's in 0.2.1
+## What's in 0.2.2
 
 1. **Automatic archiving after every practice turn**: Chat normally — whenever a turn ends (`turn/end`), a background archiver checks whether the new dialogue involves studying/mistakes/vocab and saves structured entries automatically (skipping casual chatter and turns already logged via `study_remember`). The empty Errors & Memory screen stays calm with an `Archive this chat` button; the manual form is tucked inside a collapsed section.
 2. **Native zero-token flashcard deck**: Tap **Flashcards** above the composer to open the deck directly. Pick one of 4 built-in packs (**CET-4/6 Core**, **Grad Exam Core**, **IELTS / TOEFL**, **Daily & Work**) or add your own terms for any subject. Flip cards locally (`Show meaning` → `Got it`, `Forgot`, or `🚩 New hook` to rewrite a single mnemonic in place).
