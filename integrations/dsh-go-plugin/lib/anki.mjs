@@ -9,9 +9,9 @@
  * - Uses Node 24 built-in node:zlib (Deflate + Zstd) and node:sqlite readOnly.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as zlib from 'node:zlib'
 
@@ -23,6 +23,19 @@ const MAX_ARCHIVE_ENTRY_BYTES = 64 * 1024 * 1024
 const ROLLOVER_HOUR = 4
 const CORE_DEF_RE = /<div\s+class="core-def">([\s\S]*?)<\/div>/i
 const TAG_RE = /<[^>]+>/g
+
+export const DEFAULT_ANKI_SCAN_CONFIG = Object.freeze({
+  directPaths: Object.freeze([
+    '/sdcard/AnkiDroid/collection.anki2',
+    '/sdcard/Android/data/com.ichi2.anki/files/AnkiDroid/collection.anki2',
+  ]),
+  scanDirs: Object.freeze([
+    '/sdcard/AnkiDroid/backups',
+    '/sdcard/Download',
+    '/sdcard/Documents',
+  ]),
+  extensions: Object.freeze(['.colpkg', '.apkg', '.anki2']),
+})
 
 export const DEFAULT_ADAPTIVE_CONFIG = Object.freeze({
   target_deck: '',
@@ -131,7 +144,7 @@ function isSqliteHeader(buf) {
 
 /** Parse ZIP Central Directory and return the named entry bytes safely. */
 function listZipEntries(zipBytes) {
-  if (zipBytes.length < 22) throw new Error('压缩包不完整或不是有效的 .colpkg 文件')
+  if (zipBytes.length < 22) throw new Error('文件不完整，请确认是有效的 Anki 备份包')
   const searchStart = Math.max(0, zipBytes.length - 65_557)
   let eocdOffset = -1
   for (let i = zipBytes.length - 22; i >= searchStart; i -= 1) {
@@ -140,7 +153,7 @@ function listZipEntries(zipBytes) {
       break
     }
   }
-  if (eocdOffset < 0) throw new Error('未找到 ZIP 目录，请确认导出的是 Anki .colpkg 合集包')
+  if (eocdOffset < 0) throw new Error('打不开这个压缩包，请确认是 .colpkg / .apkg 文件')
   const entryCount = zipBytes.readUInt16LE(eocdOffset + 10)
   const cdOffset = zipBytes.readUInt32LE(eocdOffset + 16)
   if (cdOffset >= zipBytes.length) throw new Error('ZIP 目录偏移无效')
@@ -171,7 +184,7 @@ function listZipEntries(zipBytes) {
 function readZipEntry(zipBytes, entry) {
   const { method, compressedSize, uncompressedSize, localHeaderOffset } = entry
   if (uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
-    throw new Error('备份数据库超过 64 MB 上限，请在 AnkiDroid 导出时取消勾选「包含媒体」')
+    throw new Error('备份超过 64 MB，请在 AnkiDroid 导出时取消勾选「包含媒体」')
   }
   if (localHeaderOffset + 30 > zipBytes.length || zipBytes.readUInt32LE(localHeaderOffset) !== ZIP_LOCAL_SIG) {
     throw new Error('ZIP 文件头损坏')
@@ -224,7 +237,92 @@ export function extractSqliteFromArchive(rawInput) {
     if (!isSqliteHeader(rawEntry)) throw new Error(`${candidate} 不是有效的 SQLite 文件`)
     return { sqliteBytes: rawEntry, sourceName: candidate }
   }
-  throw new Error('压缩包内未找到 Anki 数据库文件，请在 AnkiDroid 选择导出「合集包 (.colpkg)」')
+  throw new Error('里面没找到 Anki 数据库，请导出 .colpkg / .apkg 或选择 collection.anki2')
+}
+
+function isReadableAnkiCandidate(filePath, allowedExts) {
+  const lower = filePath.toLowerCase()
+  if (lower.endsWith('-wal') || lower.endsWith('-shm') || lower.endsWith('-journal')) return null
+  if (allowedExts && !allowedExts.includes(extname(lower))) return null
+  const st = statSync(filePath)
+  if (!st.isFile() || st.size <= 0 || st.size > MAX_ARCHIVE_ENTRY_BYTES) return null
+  const fd = openSync(filePath, 'r')
+  try {
+    const probe = Buffer.alloc(16)
+    const read = readSync(fd, probe, 0, probe.length, 0)
+    if (read <= 0) return null
+  } finally {
+    closeSync(fd)
+  }
+  return st
+}
+
+/**
+ * Auto-discover AnkiDroid collection or latest exported backup in priority order.
+ * Only probes read-only access and never modifies source files.
+ */
+export function discoverAnkiFile(options = {}) {
+  const cfg = { ...DEFAULT_ANKI_SCAN_CONFIG, ...options }
+  const directPaths = Array.isArray(cfg.directPaths) ? cfg.directPaths : []
+  const scanDirs = Array.isArray(cfg.scanDirs) ? cfg.scanDirs : []
+  const exts = (Array.isArray(cfg.extensions) ? cfg.extensions : DEFAULT_ANKI_SCAN_CONFIG.extensions).map((e) =>
+    String(e || '').toLowerCase(),
+  )
+  const checkedPaths = []
+  let sandboxBlocked = false
+
+  for (const candidate of directPaths) {
+    checkedPaths.push(candidate)
+    try {
+      const st = isReadableAnkiCandidate(candidate, null)
+      if (!st) continue
+      return {
+        found: true,
+        path: candidate,
+        name: basename(candidate),
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        sourceKind: 'direct',
+      }
+    } catch (err) {
+      if (err?.code === 'EACCES' || err?.code === 'EPERM') sandboxBlocked = true
+    }
+  }
+
+  let best = null
+  for (const dir of scanDirs) {
+    checkedPaths.push(dir)
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch (err) {
+      if (err?.code === 'EACCES' || err?.code === 'EPERM') sandboxBlocked = true
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const fullPath = join(dir, entry.name)
+      try {
+        const st = isReadableAnkiCandidate(fullPath, exts)
+        if (!st) continue
+        if (!best || st.mtimeMs > best.mtimeMs) {
+          best = {
+            found: true,
+            path: fullPath,
+            name: entry.name,
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+            sourceKind: 'backup',
+          }
+        }
+      } catch (err) {
+        if (err?.code === 'EACCES' || err?.code === 'EPERM') sandboxBlocked = true
+      }
+    }
+  }
+
+  if (best) return best
+  return { found: false, sandboxBlocked, checkedPaths }
 }
 
 function normalizeDeckName(raw) {
@@ -393,8 +491,8 @@ function buildPlainLimitReason({
   return base
 }
 
-/** Run read-only SQLite analysis on an extracted Anki collection byte buffer. */
-export function analyzeAnkiCollection(sqliteBytes, options = {}) {
+/** Run read-only SQLite analysis on a temporary collection SQLite path. */
+function analyzeAnkiSqlitePath(sqlitePath, options = {}) {
   const cfg = { ...DEFAULT_ADAPTIVE_CONFIG, ...(options.config || {}) }
   const tzOffsetMinutes = options.tzOffsetMinutes ?? 480
   const latestDay = options.latestDay || studyDayForEpochMs(Date.now(), tzOffsetMinutes)
@@ -403,14 +501,9 @@ export function analyzeAnkiCollection(sqliteBytes, options = {}) {
   const [, endMs] = studyDayBoundsMs(latestDay, tzOffsetMinutes)
   const [dayStartMs, dayEndMs] = studyDayBoundsMs(latestDay, tzOffsetMinutes)
 
-  const tempDir = join(tmpdir(), `dsh-go-study-anki-${randomUUID().slice(0, 8)}`)
-  const tempPath = join(tempDir, 'collection.anki2')
-  mkdirSync(tempDir, { recursive: true })
-  writeFileSync(tempPath, sqliteBytes, { mode: 0o600 })
-
   let db
   try {
-    db = new DatabaseSync(tempPath, { readOnly: true })
+    db = new DatabaseSync(sqlitePath, { readOnly: true })
     const targetDid = resolveTargetDeckId(db, cfg.target_deck)
     const todayDayIndex =
       options.todayDayIndex !== undefined
@@ -675,12 +768,68 @@ export function analyzeAnkiCollection(sqliteBytes, options = {}) {
     } catch {
       // Ignore close error.
     }
+  }
+}
+
+/** Run read-only SQLite analysis on an extracted Anki collection byte buffer. */
+export function analyzeAnkiCollection(sqliteBytes, options = {}) {
+  const tempDir = join(tmpdir(), `dsh-go-study-anki-${randomUUID().slice(0, 8)}`)
+  const tempPath = join(tempDir, 'collection.anki2')
+  mkdirSync(tempDir, { recursive: true })
+  writeFileSync(tempPath, sqliteBytes, { mode: 0o600 })
+  try {
+    return analyzeAnkiSqlitePath(tempPath, options)
+  } finally {
     try {
       rmSync(tempDir, { recursive: true, force: true })
     } catch {
       // Best-effort cleanup of temp sqlite copy.
     }
   }
+}
+
+/**
+ * Safely read and analyze an Anki file (.anki2 / .colpkg / .apkg) via a temp snapshot.
+ * Never opens the live AnkiDroid SQLite database directly so it cannot lock or corrupt it.
+ */
+export function readAnkiFileSnapshot(filePath, options = {}) {
+  const st = statSync(filePath)
+  if (!st.isFile() || st.size <= 0) throw new Error('选中的文件是空的')
+  if (st.size > MAX_ARCHIVE_ENTRY_BYTES) {
+    throw new Error('文件超过 64 MB，请在 AnkiDroid 导出时取消勾选「包含媒体」')
+  }
+  const lower = String(filePath).toLowerCase()
+  const isRawDb = lower.endsWith('.anki2') || lower.endsWith('.anki21')
+  if (isRawDb) {
+    const tempDir = join(tmpdir(), `dsh-go-study-snap-${randomUUID().slice(0, 8)}`)
+    const tempPath = join(tempDir, 'collection.anki2')
+    mkdirSync(tempDir, { recursive: true })
+    try {
+      copyFileSync(filePath, tempPath)
+      for (const suffix of ['-wal', '-shm']) {
+        const sidecar = `${filePath}${suffix}`
+        if (existsSync(sidecar)) {
+          try {
+            copyFileSync(sidecar, `${tempPath}${suffix}`)
+          } catch {
+            // Sidecar may disappear or be unreadable; main snapshot still works.
+          }
+        }
+      }
+      const analysis = analyzeAnkiSqlitePath(tempPath, options)
+      return { analysis, stat: { mtimeMs: st.mtimeMs, size: st.size, name: basename(filePath) } }
+    } finally {
+      try {
+        rmSync(tempDir, { recursive: true, force: true })
+      } catch {
+        // Best-effort cleanup of temp snapshot copy.
+      }
+    }
+  }
+  const bytes = readFileSync(filePath)
+  const { sqliteBytes } = extractSqliteFromArchive(bytes)
+  const analysis = analyzeAnkiCollection(sqliteBytes, options)
+  return { analysis, stat: { mtimeMs: st.mtimeMs, size: st.size, name: basename(filePath) } }
 }
 
 /** Parse plain TSV/CSV vocab lists (reads only columns 0 and 1, ignoring col 2+). */

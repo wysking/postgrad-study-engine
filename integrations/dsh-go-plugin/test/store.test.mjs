@@ -126,3 +126,45 @@ test('daily review cursor advances only on saveDailyReview and supports 04:00 ro
     assert.equal(store.pendingReviewRecords().length, 0)
     assert.match(store.exportMarkdownSummary(), /测试内容/)
   }))
+
+test('word pack import, flashcard review queue, and anki source metadata work cleanly', () =>
+  withTempStore((store) => {
+    const res1 = store.importWordPack('cet', [
+      { word: 'abandon', meaning: '放弃', mnemonic: '旧助记A' },
+      { word: 'adapt', meaning: '适应', mnemonic: '旧助记B' },
+    ])
+    assert.equal(res1.imported, 2)
+    assert.equal(res1.skipped, 0)
+
+    // Existing custom mnemonic must not be overwritten on re-import.
+    store.updateMnemonic('abandon', '自定义助记', false)
+    const res2 = store.importWordPack('cet', [
+      { word: 'abandon', meaning: '放弃2', mnemonic: '覆盖失败' },
+      { word: 'assess', meaning: '评估', mnemonic: '坐下来评' },
+    ])
+    assert.equal(res2.imported, 1)
+    assert.equal(res2.skipped, 1)
+    const abandon = store.listVocab().words.find((w) => w.word === 'abandon')
+    assert.equal(abandon.mnemonic, '自定义助记')
+
+    // Flashcard review: know pushes next_review_at forward; forgot bumps lapses and re-queues.
+    const k = store.reviewWord('abandon', 'know')
+    assert.equal(k.mastery, 1)
+    assert.ok(k.next_review_at > Date.now() - 10_000)
+
+    const f = store.reviewWord('adapt', 'forgot')
+    assert.equal(f.lapses, 1)
+    assert.equal(f.mastery, 0)
+
+    const q = store.getFlashcardQueue({ excludeWord: 'adapt' })
+    assert.equal(q.total, 3)
+    assert.equal(q.masteredCount, 1)
+    assert.notEqual(q.current.word, 'adapt')
+
+    // Anki source round-trip
+    store.setAnkiSource({ path: '/sdcard/AnkiDroid/collection.anki2', label: 'collection.anki2', mtimeMs: 12345, size: 999 })
+    assert.equal(store.getAnkiSource().path, '/sdcard/AnkiDroid/collection.anki2')
+    assert.equal(store.getStats().ankiSourcePath, '/sdcard/AnkiDroid/collection.anki2')
+    store.clearAnkiSource()
+    assert.equal(store.getAnkiSource(), null)
+  }))

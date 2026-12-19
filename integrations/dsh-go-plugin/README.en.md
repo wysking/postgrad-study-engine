@@ -1,25 +1,19 @@
-# Study Buddy · Vocab, Errors & Anki (`dsh-go-study`)
+# Study Buddy (`dsh-go-study`)
 
-[简体中文](README.md) · [Main repo: postgrad-study-engine](https://github.com/wysking/postgrad-study-engine)
+[简体中文](README.md) · [Main repo](https://github.com/wysking/postgrad-study-engine)
 
-A zero-config, on-device **DSH Go** native plugin for everyday studying. No MCP server, no GitHub setup, no cron jobs — just three focused tools that work offline right inside your chat:
+A zero-config native **DSH Go** study plugin: flashcards, error-cause tracking, long-term memory, and optional AnkiDroid sync — all inside native panels, stored locally on your phone with no network calls.
 
-1. **Long-term study memory**: Keeps a concise plain-language summary of what you are learning, common traps, and preferred explanations. Automatically loaded into new chats and refreshed when idle or on demand.
-2. **Error-cause tracker**: Tap **Log error** above the composer or long-press any reply → **Save error** to collect recurring mistakes. Tap any item to generate a targeted practice question, or mark it resolved once fixed.
-3. **Vocab notebook & read-only AnkiDroid helper**: Flag tricky words and rewrite mnemonics in place, or import an AnkiDroid `.colpkg` export (without media) / `.tsv` via the native file picker to get tomorrow's adaptive new-card limit, stubborn cards, and red-flagged words. Copy a standard `#separator:tab` TSV back into AnkiDroid without losing FSRS history.
+## What's in 0.2.0
 
-## Privacy & safety
+1. **Native zero-token flashcard deck**: Tap **Flashcards** above the composer to open the deck directly. Pick one of 4 built-in packs (**CET-4/6 Core**, **Grad Exam Core**, **IELTS / TOEFL**, **Daily & Work**) or add your own terms for any subject. Flip cards locally (`Show meaning` → `Got it`, `Forgot`, or `🚩 New hook` to rewrite a single mnemonic in place).
+2. **Quiet error-cause logging**: Tap **Log error** after discussing a problem to distill and save the mistake cause in the background with a toast and strip refresh — without touching your composer. On a blank chat, it opens the native mistake form instead. Mark old items **Fixed** in place, or tap **Practice** to generate a targeted question.
+3. **Long-term study memory**: Long-press any reply to **Remember** or **Save error** locally. Idle and cross-day refreshes keep a short summary loaded into new chats so you pick up where you left off.
+4. **One-tap AnkiDroid auto-scan & onboarding**: Beginners start straight with a built-in pack. If you use AnkiDroid, tap **Connect AnkiDroid** to scan common collection/backup paths via a temporary read-only snapshot (never modifies your deck; skips personal mnemonic fields). Updates sync incrementally whenever the file timestamp changes, falling back cleanly to the system file picker on restricted Android directories.
 
-- **100% local & zero network**: Zero runtime npm dependencies, zero child processes, zero telemetry, zero network calls.
-- **Strict Anki read-only privacy**: Uses Node 24 built-in `node:zlib` (including Zstd for `collection.anki21b`) and `node:sqlite` in `readOnly: true` mode. Only reads field 0 (word) and field 1 (core meaning); field 2+ (personal mnemonics such as `Private_Hook`) are never read, stored, or sent to any model.
-- **Open-format storage**: Persists append-only JSONL under `$DSH_HOME/data/dsh-go-study/vault/` compatible with [`postgrad-study-engine`](https://github.com/wysking/postgrad-study-engine).
+## Quick start
 
-## Want fully automated cloud AnkiWeb sync & Git vault?
-
-Visit **[wysking/postgrad-study-engine](https://github.com/wysking/postgrad-study-engine)** for the full Python Core engine, half-life / optional FSRS modeling, and `integrations/ankiweb-sync/`.
-
-## Compatibility
-
-- Requires Node `>=24.0.0` (built-in `node:sqlite` and `zlib.zstdDecompressSync`).
-- Native slots (`composer.strip`, `composer.actions`, `message.actions`, `panels`) run on DSH Go hosts with the native bridge; tool calls, `/study` slash command, and read-only tool cards work everywhere.
+- Install `dsh-go-study` from the DSH Go plugin market and restart the engine.
+- Slash commands: `/study`, `/study add <term> <meaning>`, `/study export`.
+- Data lives under `$DSH_HOME/data/dsh-go-study/vault/`. Requires Node `>=24.0.0`.
 - License: [MIT](LICENSE)

@@ -1,22 +1,28 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { deflateRawSync, zstdCompressSync } from 'node:zlib'
-import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { toolCard } from '../lib/tool-card.mjs'
 import { buildStudyPromptBlock } from '../lib/prompt.mjs'
+import {
+  consolidateMemory,
+  extractMistakeFromDialogue,
+  extractRecentDialogue,
+  rewriteFlaggedMnemonics,
+  rewriteSingleMnemonic,
+} from '../lib/reviewer.mjs'
 import { createStudyStore } from '../lib/store.mjs'
-import { consolidateMemory, rewriteFlaggedMnemonics } from '../lib/reviewer.mjs'
+import { toolCard } from '../lib/tool-card.mjs'
 import { buildStripData, memoryPanelData, memoryPanelView, vocabPanelData, vocabPanelView } from '../lib/views.mjs'
+import { WORD_PACKS } from '../lib/wordbooks.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(HERE, '..')
 
-// Provide the same lightweight stub for @deepseek-ai/dsh-tools that plugin-kit check uses.
 let stubInstalled = false
 function ensureToolsStub() {
   if (stubInstalled) return
@@ -79,21 +85,29 @@ function makeMockCtx(services) {
   }
 }
 
+function makeTinyAnkiDb(colPath, word = 'lucid', flag = 1) {
+  rmSync(colPath, { force: true })
+  const db = new DatabaseSync(colPath)
+  try {
+    db.exec(`
+      CREATE TABLE col (crt INTEGER PRIMARY KEY);
+      CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE notes (id INTEGER PRIMARY KEY, flds TEXT NOT NULL);
+      CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER NOT NULL, did INTEGER NOT NULL, queue INTEGER NOT NULL, due INTEGER NOT NULL, lapses INTEGER NOT NULL, flags INTEGER NOT NULL);
+      CREATE TABLE revlog (id INTEGER PRIMARY KEY, cid INTEGER NOT NULL, ease INTEGER NOT NULL, time INTEGER NOT NULL, type INTEGER NOT NULL);
+    `)
+    db.prepare('INSERT INTO col (crt) VALUES (?)').run(Math.floor(Date.UTC(2026, 11, 1) / 1000))
+    db.prepare('INSERT INTO decks (id, name) VALUES (?, ?)').run(1, 'Default')
+    db.prepare('INSERT INTO notes (id, flds) VALUES (?, ?)').run(1, `${word}\x1f清晰的\x1fHIDDEN_HOOK`)
+    db.prepare('INSERT INTO cards (id, nid, did, queue, due, lapses, flags) VALUES (?, ?, ?, ?, ?, ?, ?)').run(1, 1, 1, 2, 18, 4, flag)
+  } finally {
+    db.close()
+  }
+}
+
 function makeTinyColpkg(dir) {
   const colPath = join(dir, 'mini.anki2')
-  const db = new DatabaseSync(colPath)
-  db.exec(`
-    CREATE TABLE col (crt INTEGER PRIMARY KEY);
-    CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-    CREATE TABLE notes (id INTEGER PRIMARY KEY, flds TEXT NOT NULL);
-    CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER NOT NULL, did INTEGER NOT NULL, queue INTEGER NOT NULL, due INTEGER NOT NULL, lapses INTEGER NOT NULL, flags INTEGER NOT NULL);
-    CREATE TABLE revlog (id INTEGER PRIMARY KEY, cid INTEGER NOT NULL, ease INTEGER NOT NULL, time INTEGER NOT NULL, type INTEGER NOT NULL);
-  `)
-  db.prepare('INSERT INTO col (crt) VALUES (?)').run(Math.floor(Date.UTC(2026, 11, 1) / 1000))
-  db.prepare('INSERT INTO decks (id, name) VALUES (?, ?)').run(1, 'Default')
-  db.prepare('INSERT INTO notes (id, flds) VALUES (?, ?)').run(1, 'lucid\x1f清晰的\x1fHIDDEN_HOOK')
-  db.prepare('INSERT INTO cards (id, nid, did, queue, due, lapses, flags) VALUES (?, ?, ?, ?, ?, ?, ?)').run(1, 1, 1, 2, 18, 4, 1)
-  db.close()
+  makeTinyAnkiDb(colPath)
   const zstdBytes = zstdCompressSync(readFileSync(colPath))
   const nameBuf = Buffer.from('collection.anki21b', 'utf8')
   const compressed = deflateRawSync(zstdBytes)
@@ -121,6 +135,17 @@ function makeTinyColpkg(dir) {
   return Buffer.concat([local, compressed, cd, eocd])
 }
 
+test('built-in word packs cover 4 categories with clean hooks', () => {
+  assert.deepEqual(WORD_PACKS.map((p) => p.id), ['cet', 'postgrad', 'ielts_toefl', 'daily_work'])
+  for (const pack of WORD_PACKS) {
+    assert.ok(pack.words.length >= 20)
+    for (const w of pack.words) {
+      assert.ok(w.word && w.meaning && w.mnemonic)
+      assert.ok(w.mnemonic.length <= 60)
+    }
+  }
+})
+
 test('toolCard catches errors, strips undefined/NaN, and enforces 8 KiB cap', () => {
   const safe = toolCard(() => ({ type: 'text', text: 'ok', extra: undefined, n: NaN }))
   assert.deepEqual(safe({}, {}), { 'dsh-go/view': { type: 'text', text: 'ok', n: null } })
@@ -142,44 +167,90 @@ test('prompt block escapes fake closing tags and respects character budget', () 
     assert.equal((block.match(/<\/study_buddy>/g) || []).length, 1)
     assert.equal(block.includes('＜/study_buddy＞'), true)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
-test('reviewer consolidates memory and rewrites flagged mnemonics without leaking on error', async () => {
+test('extractRecentDialogue parses real DSH session events and skips replacements', () => {
+  const events = [
+    {
+      type: 'user/message',
+      surfaceOp: 'append',
+      data: { content: [{ type: 'text', text: '这道定积分换元题我算错了' }] },
+    },
+    {
+      type: 'assistant/message',
+      surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 },
+      data: { message: { content: [{ type: 'text', text: '应该忽略的压缩替代节点' }] } },
+    },
+    {
+      type: 'assistant/message',
+      surfaceOp: 'append',
+      data: { message: { content: [{ type: 'text', text: '你换元后忘了同步改上下限。```dsh-ui\n{"v":2}\n```' }] } },
+    },
+  ]
+  const parsed = extractRecentDialogue(events, 6)
+  assert.equal(parsed.hasSubstantiveChat, true)
+  assert.equal(parsed.turns.length, 2)
+  assert.equal(parsed.turns[1].text.includes('dsh-ui'), false)
+  assert.equal(extractRecentDialogue([], 6).hasSubstantiveChat, false)
+})
+
+test('reviewer consolidates memory, distills mistake, and rewrites single/batch mnemonics', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-rev-'))
   try {
     const store = createStudyStore({ rootDir: dir })
     store.addRecord({ summary: '练习定积分换元法，记得同步改上下限。', subject_label: 'math' })
     store.upsertWord({ word: 'candid', meaning: '坦率的', flagged: true })
 
-    // No model fallback
     const noModel = await consolidateMemory(store, { get: () => undefined })
     assert.equal(noModel.status, 'no_model')
     assert.equal(store.pendingReviewRecords().length, 1)
 
-    // Working mock model
     const route = makeFakeRoute('### 最近在学什么\n在练定积分换元法。\n### 最常踩的错因\n暂未重复。')
     const ok = await consolidateMemory(store, {}, { route })
     assert.equal(ok.status, 'updated')
     assert.equal(store.pendingReviewRecords().length, 0)
-    assert.match(store.getLearnerContext(), /定积分换元法/)
 
-    // Rewrite flagged mnemonics
-    const mRoute = makeFakeRoute('[{"word":"candid","mnemonic":"看得到心里话，坦率的"}]')
-    const mRes = await rewriteFlaggedMnemonics(store, {}, { route: mRoute })
+    const dist = await extractMistakeFromDialogue(
+      [
+        { role: 'user', text: '换元题做错了' },
+        { role: 'assistant', text: '忘记同时替换上下限了' },
+      ],
+      {},
+      { route: makeFakeRoute('{"title":"换元忘改上下限","detail":"替换变量时同步算新区间","subject":"math","summary":"定积分换元漏改区间"}') },
+    )
+    assert.equal(dist.mode, 'llm')
+    assert.equal(dist.title, '换元忘改上下限')
+
+    const fallbackDist = await extractMistakeFromDialogue(
+      [{ role: 'user', text: '三角恒等变换符号老搞反，帮我看看' }],
+      { get: () => undefined },
+    )
+    assert.equal(fallbackDist.mode, 'fallback')
+    assert.ok(fallbackDist.title.length > 0)
+
+    const mRes = await rewriteFlaggedMnemonics(store, {}, { route: makeFakeRoute('[{"word":"candid","mnemonic":"看得到心里话，坦率的"}]') })
     assert.equal(mRes.status, 'updated')
     assert.equal(mRes.updated, 1)
-    assert.equal(store.listVocab({ onlyFlagged: true }).words.length, 0)
+
+    const single = await rewriteSingleMnemonic(store, {}, 'candid', { route: makeFakeRoute('[{"word":"candid","mnemonic":"坦诚见底，非常直率"}]') })
+    assert.equal(single.status, 'updated')
+    assert.equal(single.word.flagged, false)
+    assert.match(single.word.mnemonic, /坦诚见底/)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
-test('plugin registers tools, slash command, prompt block, and DSH Go native slots cleanly', async () => {
+test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging, inline forms, and Anki auto-sync', async () => {
   ensureToolsStub()
   const mod = await import(pathToFileURL(join(PLUGIN_ROOT, 'lib/index.mjs')).href)
   assert.equal(mod.inject.includes('dshGo'), false)
+
+  const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
+  assert.equal(pkg.version, '0.2.0')
+  assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
 
   const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-host-'))
   try {
@@ -187,9 +258,22 @@ test('plugin registers tools, slash command, prompt block, and DSH Go native slo
     const actions = new Map()
     const panels = new Map()
     const strips = new Map()
-    let registeredCommand
-    let promptProvider
     const colpkgBytes = makeTinyColpkg(dir)
+    const autoAnkiPath = join(dir, 'collection.anki2')
+    makeTinyAnkiDb(autoAnkiPath, 'pragmatic', 1)
+
+    const sessionsMap = new Map([
+      [
+        'chat-active',
+        {
+          snapshotEvents: () => [
+            { type: 'user/message', surfaceOp: 'append', data: { content: [{ type: 'text', text: '这题导数符号怎么又错了？' }] } },
+            { type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: '链式求导时漏乘了内层导数。' }] } } },
+          ],
+        },
+      ],
+      ['chat-empty', { snapshotEvents: () => [] }],
+    ])
 
     const dshGo = {
       on: (id, fn) => actions.set(id, fn),
@@ -207,107 +291,136 @@ test('plugin registers tools, slash command, prompt block, and DSH Go native slo
           return () => tools.delete(def.name)
         },
       },
-      systemPrompt: {
-        context: (def) => {
-          promptProvider = def
-          return () => {}
-        },
-      },
-      commands: {
-        register: (def) => {
-          registeredCommand = def
-          return () => {}
-        },
+      sessions: { get: (id) => sessionsMap.get(id) },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'mock', model: 'mock-flash' }) },
+      llm: {
+        prepareCall: async () => ({
+          config: {},
+          stream: async function* () {
+            yield {
+              type: 'text-delta',
+              text: '{"title":"漏乘内层导数","detail":"复合函数求导逐层乘","subject":"math","summary":"链式法则漏乘内层"}',
+            }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }),
       },
       dshGo,
     })
 
-    mod.apply(ctx, { storeRoot: dir, autoConsolidate: false })
-    assert.deepEqual(Array.from(tools.keys()).sort(), ['study_recall', 'study_remember', 'study_vocab'])
-    assert.equal(typeof promptProvider?.text, 'function')
-    assert.equal(registeredCommand?.name, 'study')
-
-    // Verify calm v2 emptyState views before any data is added.
-    const emptyStore = createStudyStore({ rootDir: dir })
-    const memEmpty = memoryPanelView(emptyStore, {}, { locale: 'zh-CN', features: ['files'] })
-    const vocEmpty = vocabPanelView(emptyStore, {}, { locale: 'zh-CN', features: ['files'] })
-    assert.equal(memEmpty.v, 2)
-    assert.equal(memEmpty.accent, 'app')
-    assert.equal(memEmpty.children[0].type, 'emptyState')
-    assert.equal(vocEmpty.v, 2)
-    assert.equal(vocEmpty.accent, 'app')
-    assert.equal(vocEmpty.children[0].type, 'emptyState')
-    assert.match(panels.get('study-memory').actions['start-chat']({}, { locale: 'zh-CN' }).insert, /学习搭子/)
-
-    // Remember a mistake, recall it, and verify v2 tool cards stay within 8 KiB.
-    const remRes = await tools.get('study_remember').execute({
-      kind: 'mistake',
-      name: '换元忘改上下限',
-      description: '定积分换元后直接代原变量范围',
-      subject: 'math',
+    mod.apply(ctx, {
+      storeRoot: dir,
+      autoConsolidate: false,
+      ankiScanConfig: { directPaths: [autoAnkiPath], scanDirs: [] },
     })
-    assert.equal(remRes.ok, true)
-    const remCard = tools.get('study_remember').output.presentationMeta({}, remRes)
-    assert.equal(remCard['dsh-go/view'].v, 2)
-    assert.equal(remCard['dsh-go/view'].accent, 'app')
-    assert.ok(Buffer.byteLength(JSON.stringify(remCard), 'utf8') < 8192)
 
-    const recRes = await tools.get('study_recall').execute({ query: '换元' })
-    assert.equal(recRes.mistakes.length, 1)
-    const recCard = tools.get('study_recall').output.presentationMeta({}, recRes)
-    assert.equal(recCard['dsh-go/view'].v, 2)
-    assert.equal(recCard['dsh-go/view'].accent, 'app')
-    assert.ok(Buffer.byteLength(JSON.stringify(recCard), 'utf8') < 8192)
+    // 1. Blank chat log-mistake opens native form directly.
+    const blankRes = actions.get('log-mistake')({ sessionId: 'chat-empty' }, { locale: 'zh-CN' })
+    assert.deepEqual(blankRes, { type: 'open', page: 'panel:study-memory' })
 
-    // Message actions (0-token quick save)
-    const toast1 = actions.get('remember-reply')({ message: '今日完成 3 道极限题，均独立做出。' }, { locale: 'zh-CN' })
-    assert.match(toast1.toast, /记住/)
-    const toast2 = actions.get('save-mistake')({ message: '漏写定义域条件。' }, { locale: 'zh-CN' })
-    assert.match(toast2.toast, /错因/)
+    // 2. Active chat log-mistake runs pending background distill and returns only patch + toast.
+    const activeRes = actions.get('log-mistake')({ sessionId: 'chat-active' }, { locale: 'zh-CN' })
+    assert.ok(activeRes.pending)
+    const deferred = await activeRes.result(new AbortController().signal)
+    assert.ok(Array.isArray(deferred))
+    assert.deepEqual(deferred.map((e) => e.type), ['patch', 'toast'])
+    assert.match(deferred[1].text, /漏乘内层导数/)
 
-    // Slash command
-    const cmdOut = await registeredCommand.handler({ rawInput: 'add lucid 清晰的' })
-    assert.match(cmdOut.text, /lucid/)
-
-    // Pick Anki .colpkg through native panel callback
-    const importRes = panels.get('anki-vocab').actions['anki-selected'](
+    // 3. Inline mistake form & resolve-mistake in study-memory panel.
+    const addErr = panels.get('study-memory').actions['add-mistake'](
       {},
       {
         locale: 'zh-CN',
-        value: { status: 'selected', files: [{ handle: 'h-colpkg', name: 'backup.colpkg' }] },
+        value: { values: { 'data.mistakeForm.title': '忽视定义域', 'data.mistakeForm.subject': 'math', 'data.mistakeForm.detail': '先求定义域再解' } },
       },
     )
-    assert.equal(Array.isArray(importRes), true)
-    assert.equal(JSON.stringify(importRes).includes('HIDDEN_HOOK'), false)
-
-    // Check populated v2 views, legacy v1 fallback, and byte/length budgets
+    assert.equal(addErr[0].type, 'refresh')
     const store = createStudyStore({ rootDir: dir })
+    const addedItem = store.listMistakes({ status: 'active' }).find((m) => m.title === '忽视定义域')
+    assert.ok(addedItem)
+    const resolved = panels.get('study-memory').actions['resolve-mistake']({}, { locale: 'zh-CN', value: { id: addedItem.id } })
+    assert.equal(resolved[0].type, 'refresh')
+    assert.equal(store.listMistakes({ status: 'active' }).some((m) => m.id === addedItem.id), false)
+
+    // 4. Empty vocab panel opens word-pack selector instead of gating behind Anki.
+    const vocEmptyView = panels.get('anki-vocab').view({ sessionId: 's1' }, { locale: 'zh-CN', features: ['files'] })
+    assert.equal(vocEmptyView.v, 2)
+    assert.equal(vocEmptyView.accent, 'app')
+    assert.equal(JSON.stringify(vocEmptyView).includes('"chips"'), true)
+    assert.equal(JSON.stringify(vocEmptyView).includes('"primary"'), false)
+
+    // 5. Import word pack -> flashcard front -> flip -> know / forgot / flag rewrite.
+    const loaded = panels.get('anki-vocab').actions['load-pack'](
+      { sessionId: 's1' },
+      { locale: 'zh-CN', value: { values: { 'data.packForm.pack': 'daily_work' } } },
+    )
+    assert.equal(loaded[0].type, 'refresh')
+    assert.ok(store.getStats().vocabCount >= 20)
+
+    const frontView = panels.get('anki-vocab').view({ sessionId: 's1' }, { locale: 'zh-CN', features: ['files'] })
+    assert.equal(JSON.stringify(frontView).includes('reveal-card'), true)
+    assert.equal(JSON.stringify(frontView).includes('card-know'), false)
+
+    panels.get('anki-vocab').actions['reveal-card']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    const backView = panels.get('anki-vocab').view({ sessionId: 's1' }, { locale: 'zh-CN', features: ['files'] })
+    assert.equal(JSON.stringify(backView).includes('card-know'), true)
+    assert.equal(JSON.stringify(backView).includes('card-forgot'), true)
+    assert.equal(JSON.stringify(backView).includes('card-flag-rewrite'), true)
+
+    panels.get('anki-vocab').actions['card-forgot']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    panels.get('anki-vocab').actions['card-know']({ sessionId: 's1' }, { locale: 'zh-CN' })
+
+    // 6. Manual add-word form (non-English concept)
+    const addWord = panels.get('anki-vocab').actions['add-word'](
+      { sessionId: 's1' },
+      { locale: 'zh-CN', value: { values: { 'data.addWordForm.word': 'エフェメラル', 'data.addWordForm.meaning': '短暂的', 'data.addWordForm.mnemonic': '片假名联想' } } },
+    )
+    assert.equal(addWord[0].type, 'refresh')
+    assert.equal(store.listVocab({ limit: 60 }).words.some((w) => w.word === 'エフェメラル'), true)
+
+    // 7. One-tap AnkiDroid auto-scan & incremental sync on file change
+    const sync1 = panels.get('anki-vocab').actions['sync-anki']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.equal(sync1[0].type, 'refresh')
+    assert.equal(store.listVocab({ limit: 80 }).words.some((w) => w.word === 'pragmatic'), true)
+    assert.equal(JSON.stringify(sync1).includes('HIDDEN_HOOK'), false)
+
+    const syncSame = panels.get('anki-vocab').actions['sync-anki']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.match(syncSame.toast, /最新/)
+
+    makeTinyAnkiDb(autoAnkiPath, 'lucid', 1)
+    const future = new Date(Date.now() + 60_000)
+    utimesSync(autoAnkiPath, future, future)
+    const sync2 = panels.get('anki-vocab').actions['sync-anki']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.equal(sync2[0].type, 'refresh')
+    assert.equal(store.listVocab({ limit: 80 }).words.some((w) => w.word === 'lucid'), true)
+
+    // 8. Pick file callback fallback still reads & strips Private_Hook
+    const pickRes = panels.get('anki-vocab').actions['anki-selected'](
+      { sessionId: 's1' },
+      { locale: 'zh-CN', value: { status: 'selected', files: [{ handle: 'h-colpkg', name: 'backup.colpkg' }] } },
+    )
+    assert.equal(Array.isArray(pickRes), true)
+    assert.equal(JSON.stringify(pickRes).includes('HIDDEN_HOOK'), false)
+
+    // 9. Strip & byte budgets + legacy v1 fallback + zero primary buttons
     assert.ok(buildStripData(store.getStats(), 'zh-CN').text.length <= 24)
     assert.ok(buildStripData(store.getStats(), 'en-US').text.length <= 24)
-
     const memPop = memoryPanelView(store, {}, { locale: 'zh-CN', features: ['files'] })
     const vocPop = vocabPanelView(store, {}, { locale: 'zh-CN', features: ['files'] })
-    assert.equal(memPop.v, 2)
-    assert.equal(memPop.accent, 'app')
-    assert.equal(memPop.children.some((c) => c.type === 'tabs'), true)
-    assert.equal(vocPop.v, 2)
-    assert.equal(vocPop.accent, 'app')
-    assert.equal(vocPop.children.some((c) => c.type === 'tabs'), true)
     assert.equal(JSON.stringify(memPop).includes('"primary"'), false)
     assert.equal(JSON.stringify(vocPop).includes('"primary"'), false)
+    assert.ok(Buffer.byteLength(JSON.stringify(memPop), 'utf8') < 32 * 1024)
+    assert.ok(Buffer.byteLength(JSON.stringify(memoryPanelData(store, 'zh-CN')), 'utf8') < 32 * 1024)
+    assert.ok(Buffer.byteLength(JSON.stringify(vocPop), 'utf8') < 32 * 1024)
+    assert.ok(Buffer.byteLength(JSON.stringify(vocabPanelData(store, 'zh-CN', { revealed: true })), 'utf8') < 32 * 1024)
 
     const memLegacy = memoryPanelView(store, {}, { locale: 'zh-CN', components: ['stack', 'row', 'text'] })
     const vocLegacy = vocabPanelView(store, {}, { locale: 'zh-CN', components: ['stack', 'row', 'text'] })
     assert.equal(memLegacy.v, undefined)
     assert.equal(vocLegacy.v, undefined)
 
-    assert.ok(Buffer.byteLength(JSON.stringify(memPop), 'utf8') < 32 * 1024)
-    assert.ok(Buffer.byteLength(JSON.stringify(memoryPanelData(store, 'zh-CN')), 'utf8') < 32 * 1024)
-    assert.ok(Buffer.byteLength(JSON.stringify(vocPop), 'utf8') < 32 * 1024)
-    assert.ok(Buffer.byteLength(JSON.stringify(vocabPanelData(store, 'zh-CN')), 'utf8') < 32 * 1024)
-
     for (const cleanup of ctx.effects) cleanup()
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })

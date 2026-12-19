@@ -262,11 +262,17 @@ export function createStudyStore(options = {}) {
   }
 
   function loadVocabState() {
-    const data = readJsonSafe(paths.vocab, { schema_version: SCHEMA_VERSION, words: [], anki_summary: null })
+    const data = readJsonSafe(paths.vocab, {
+      schema_version: SCHEMA_VERSION,
+      words: [],
+      anki_summary: null,
+      anki_source: null,
+    })
     return {
       schema_version: SCHEMA_VERSION,
       words: Array.isArray(data?.words) ? data.words : [],
       anki_summary: isPlainObject(data?.anki_summary) ? data.anki_summary : null,
+      anki_source: isPlainObject(data?.anki_source) ? data.anki_source : null,
     }
   }
 
@@ -434,6 +440,7 @@ export function createStudyStore(options = {}) {
     const meaning = clipText(input.meaning || '', MAX_MEANING_CHARS)
     const mnemonic = clipText(input.mnemonic || '', MAX_MNEMONIC_CHARS)
     const source = clipText(input.source || 'manual', 24)
+    const pack = clipText(input.pack || '', 32)
     const lapses = Number.isFinite(input.lapses) ? Math.max(0, Math.floor(input.lapses)) : undefined
     const flagged = typeof input.flagged === 'boolean' ? input.flagged : undefined
     const nowIso = nowFn().toISOString()
@@ -447,6 +454,7 @@ export function createStudyStore(options = {}) {
       if (flagged !== undefined) existing.flagged = flagged
       if (lapses !== undefined) existing.lapses = Math.max(existing.lapses || 0, lapses)
       if (source && source !== 'manual') existing.source = source
+      if (pack && !existing.pack) existing.pack = pack
       existing.updated_at = nowIso
       writeJsonAtomic(paths.vocab, state)
       notify()
@@ -460,13 +468,184 @@ export function createStudyStore(options = {}) {
       mnemonic,
       flagged: flagged ?? false,
       lapses: lapses ?? 0,
+      mastery: 0,
+      last_reviewed_at: null,
+      next_review_at: null,
       source,
+      pack,
       updated_at: nowIso,
     }
     state.words.unshift(entry)
     writeJsonAtomic(paths.vocab, state)
     notify()
     return { word: entry, created: true }
+  }
+
+  function importWordPack(packId, entries = []) {
+    ensureLayout()
+    const cleanPack = clipText(packId || 'pack', 32) || 'pack'
+    const nowIso = nowFn().toISOString()
+    const state = loadVocabState()
+    const byKey = new Map(state.words.map((w) => [String(w.word || '').toLowerCase(), w]))
+    let imported = 0
+    let skipped = 0
+
+    for (const item of entries) {
+      const word = clipText(item?.word, MAX_WORD_CHARS)
+      if (!word) continue
+      const key = word.toLowerCase()
+      const meaning = clipText(item?.meaning || '', MAX_MEANING_CHARS)
+      const mnemonic = clipText(item?.mnemonic || '', MAX_MNEMONIC_CHARS)
+      const existing = byKey.get(key)
+      if (existing) {
+        let patched = false
+        if (!existing.meaning && meaning) {
+          existing.meaning = meaning
+          patched = true
+        }
+        if (!existing.mnemonic && mnemonic) {
+          existing.mnemonic = mnemonic
+          patched = true
+        }
+        if (!existing.pack) existing.pack = cleanPack
+        if (patched) existing.updated_at = nowIso
+        skipped += 1
+        continue
+      }
+      const entry = {
+        id: `w-${randomUUID().slice(0, 8)}`,
+        word,
+        meaning,
+        mnemonic,
+        flagged: false,
+        lapses: 0,
+        mastery: 0,
+        last_reviewed_at: null,
+        next_review_at: null,
+        source: 'pack',
+        pack: cleanPack,
+        updated_at: nowIso,
+      }
+      state.words.push(entry)
+      byKey.set(key, entry)
+      imported += 1
+    }
+
+    writeJsonAtomic(paths.vocab, state)
+    notify()
+    return { imported, skipped, total: state.words.length }
+  }
+
+  const KNOW_INTERVAL_HOURS = [12, 24, 72, 168, 360]
+
+  function reviewWord(wordOrId, outcome) {
+    ensureLayout()
+    const targetKey = String(wordOrId || '').trim().toLowerCase()
+    if (!targetKey) return null
+    const state = loadVocabState()
+    const entry = state.words.find(
+      (w) => String(w.id || '').toLowerCase() === targetKey || String(w.word || '').toLowerCase() === targetKey,
+    )
+    if (!entry) return null
+    const nowDate = nowFn()
+    const nowMs = nowDate.getTime()
+    const nowIso = nowDate.toISOString()
+
+    if (outcome === 'know') {
+      const nextMastery = (Number(entry.mastery) || 0) + 1
+      const hours = KNOW_INTERVAL_HOURS[Math.min(nextMastery - 1, KNOW_INTERVAL_HOURS.length - 1)]
+      entry.mastery = nextMastery
+      entry.next_review_at = nowMs + hours * 3_600_000
+    } else if (outcome === 'forgot') {
+      entry.lapses = (Number(entry.lapses) || 0) + 1
+      entry.mastery = 0
+      entry.next_review_at = nowMs + 2 * 60_000
+    } else {
+      throw new Error(`不支持的复习结果：${outcome}`)
+    }
+    entry.last_reviewed_at = nowIso
+    entry.updated_at = nowIso
+    writeJsonAtomic(paths.vocab, state)
+    notify()
+    return entry
+  }
+
+  function getFlashcardQueue(opts = {}) {
+    const state = loadVocabState()
+    const nowMs = nowFn().getTime()
+    const excludeKey = String(opts.excludeWord || '').trim().toLowerCase()
+    const preferredKey = String(opts.preferredWord || '').trim().toLowerCase()
+
+    const isDue = (w) => !w.next_review_at || Number(w.next_review_at) <= nowMs
+    const queue = state.words.slice().sort((a, b) => {
+      const aDue = isDue(a)
+      const bDue = isDue(b)
+      if (aDue !== bDue) return aDue ? -1 : 1
+      if (Boolean(b.flagged) !== Boolean(a.flagged)) return b.flagged ? 1 : -1
+      const lDiff = (Number(b.lapses) || 0) - (Number(a.lapses) || 0)
+      if (lDiff !== 0) return lDiff
+      const mDiff = (Number(a.mastery) || 0) - (Number(b.mastery) || 0)
+      if (mDiff !== 0) return mDiff
+      const aNext = Number(a.next_review_at) || 0
+      const bNext = Number(b.next_review_at) || 0
+      if (aNext !== bNext) return aNext - bNext
+      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+    })
+
+    if (excludeKey && queue.length > 1) {
+      const idx = queue.findIndex((w) => String(w.word || '').toLowerCase() === excludeKey)
+      if (idx >= 0) {
+        const [moved] = queue.splice(idx, 1)
+        queue.push(moved)
+      }
+    }
+
+    let current = queue[0] || null
+    if (preferredKey) {
+      const found = queue.find(
+        (w) => String(w.word || '').toLowerCase() === preferredKey || String(w.id || '').toLowerCase() === preferredKey,
+      )
+      if (found) current = found
+    }
+
+    const dueCount = state.words.filter((w) => isDue(w)).length
+    const masteredCount = state.words.filter((w) => (Number(w.mastery) || 0) >= 1).length
+    const flaggedCount = state.words.filter((w) => Boolean(w.flagged)).length
+
+    return {
+      current,
+      queue,
+      total: state.words.length,
+      dueCount,
+      masteredCount,
+      flaggedCount,
+    }
+  }
+
+  function getAnkiSource() {
+    return loadVocabState().anki_source
+  }
+
+  function setAnkiSource(sourceInfo) {
+    ensureLayout()
+    const state = loadVocabState()
+    const nowIso = nowFn().toISOString()
+    state.anki_source = sourceInfo
+      ? {
+          path: clipText(sourceInfo.path || '', 500),
+          label: clipText(sourceInfo.label || '', 120),
+          mtime_ms: Number(sourceInfo.mtime_ms ?? sourceInfo.mtimeMs ?? 0) || 0,
+          size: Number(sourceInfo.size ?? 0) || 0,
+          synced_at: sourceInfo.synced_at || nowIso,
+        }
+      : null
+    writeJsonAtomic(paths.vocab, state)
+    notify()
+    return state.anki_source
+  }
+
+  function clearAnkiSource() {
+    return setAnkiSource(null)
   }
 
   function flagWord(wordOrId, flagged = true) {
@@ -533,6 +712,7 @@ export function createStudyStore(options = {}) {
       words: words.slice(0, limit),
       total: state.words.length,
       anki_summary: state.anki_summary,
+      anki_source: state.anki_source,
     }
   }
 
@@ -565,7 +745,11 @@ export function createStudyStore(options = {}) {
           mnemonic: '',
           flagged,
           lapses,
+          mastery: 0,
+          last_reviewed_at: null,
+          next_review_at: null,
           source,
+          pack: '',
           updated_at: nowIso,
         }
         state.words.push(entry)
@@ -652,6 +836,7 @@ export function createStudyStore(options = {}) {
       pendingReview: pending,
       hasContext: Boolean(getLearnerContext()),
       ankiImported: Boolean(vocabState.anki_summary),
+      ankiSourcePath: vocabState.anki_source?.path || null,
       recommendedNewLimit: vocabState.anki_summary?.recommended_new_limit ?? null,
     }
   }
@@ -703,11 +888,17 @@ export function createStudyStore(options = {}) {
     deleteMistake,
     listMistakes,
     upsertWord,
+    importWordPack,
+    reviewWord,
+    getFlashcardQueue,
     flagWord,
     updateMnemonic,
     deleteWord,
     listVocab,
     saveAnkiSnapshot,
+    getAnkiSource,
+    setAnkiSource,
+    clearAnkiSource,
     getLearnerContext,
     getReviewCursor,
     pendingReviewRecords,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -10,10 +10,12 @@ import test from 'node:test'
 import {
   analyzeAnkiCollection,
   DEFAULT_ADAPTIVE_CONFIG,
+  discoverAnkiFile,
   exportAnkiUpdateTsv,
   extractSqliteFromArchive,
   extractWordAndDef,
   parseVocabDelimited,
+  readAnkiFileSnapshot,
   studyDayBoundsMs,
 } from '../lib/anki.mjs'
 
@@ -219,4 +221,62 @@ test('parses TSV/CSV ignoring col 2+ and exports Anki bulk-update TSV', () => {
   const exported = exportAnkiUpdateTsv([{ word: 'ephemeral', meaning: '短暂的', mnemonic: '一飞\t没了\n真好记' }])
   assert.match(exported, /^#separator:tab/m)
   assert.match(exported, /^ephemeral\t短暂的\t一飞 没了 真好记$/m)
+})
+
+test('discoverAnkiFile respects priority order and readAnkiFileSnapshot parses temp copy safely', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-scan-'))
+  try {
+    const direct1 = join(dir, 'primary', 'collection.anki2')
+    const direct2 = join(dir, 'fallback', 'collection.anki2')
+    const backups = join(dir, 'backups')
+    mkdirSync(join(dir, 'primary'), { recursive: true })
+    mkdirSync(join(dir, 'fallback'), { recursive: true })
+    mkdirSync(backups, { recursive: true })
+
+    // No files yet
+    const empty = discoverAnkiFile({ directPaths: [direct1, direct2], scanDirs: [backups] })
+    assert.equal(empty.found, false)
+
+    // Backup directory picks newest .colpkg/.apkg/.anki2 and skips -wal/-shm
+    const oldBk = join(backups, 'old.colpkg')
+    const newBk = join(backups, 'new.apkg')
+    const colPath = join(dir, 'src.anki2')
+    buildFictionalCollection(colPath)
+    const rawSqlite = readFileSync(colPath)
+    writeFileSync(oldBk, makeSingleFileZip('collection.anki21', rawSqlite, 8))
+    writeFileSync(newBk, makeSingleFileZip('collection.anki21', rawSqlite, 8))
+    writeFileSync(`${newBk}-wal`, Buffer.from('ignore'))
+    utimesSync(oldBk, new Date('2026-12-01T00:00:00Z'), new Date('2026-12-01T00:00:00Z'))
+    utimesSync(newBk, new Date('2026-12-10T00:00:00Z'), new Date('2026-12-10T00:00:00Z'))
+
+    const foundBk = discoverAnkiFile({ directPaths: [direct1, direct2], scanDirs: [backups] })
+    assert.equal(foundBk.found, true)
+    assert.equal(foundBk.path, newBk)
+    assert.equal(foundBk.sourceKind, 'backup')
+
+    // Direct path takes priority over backups
+    writeFileSync(direct2, rawSqlite)
+    const foundDirect2 = discoverAnkiFile({ directPaths: [direct1, direct2], scanDirs: [backups] })
+    assert.equal(foundDirect2.found, true)
+    assert.equal(foundDirect2.path, direct2)
+    assert.equal(foundDirect2.sourceKind, 'direct')
+
+    writeFileSync(direct1, rawSqlite)
+    const foundDirect1 = discoverAnkiFile({ directPaths: [direct1, direct2], scanDirs: [backups] })
+    assert.equal(foundDirect1.path, direct1)
+
+    // Snapshot reads temp copy without leaking Private_Hook or modifying source bytes
+    const before = readFileSync(direct1)
+    const snap = readAnkiFileSnapshot(direct1, {
+      latestDay: '2026-12-19',
+      tzOffsetMinutes: 480,
+      todayDayIndex: 18,
+      config: { ...DEFAULT_ADAPTIVE_CONFIG, target_deck: 'ExamVocab::Core' },
+    })
+    assert.equal(JSON.stringify(snap).includes('TOP_SECRET_PRIVATE_HOOK_NEVER_LEAK'), false)
+    assert.equal(snap.analysis.flagged_words.some((w) => w.word === 'ubiquitous'), true)
+    assert.equal(readFileSync(direct1).equals(before), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -337,8 +337,8 @@ function makeVocabTool(store) {
         const saved = existing || store.upsertWord({ word, flagged: nextFlag, source: 'chat' }).word
         return {
           ok: true,
-          headline: nextFlag ? `已标红旗：${saved.word}` : `已取消红旗：${saved.word}`,
-          message: nextFlag ? `「${saved.word}」已标红旗，打开「背单词 · Anki」面板可一键重写助记。` : `已取消「${saved.word}」的红旗。`,
+            headline: nextFlag ? `已标红旗：${saved.word}` : `已取消红旗：${saved.word}`,
+            message: nextFlag ? `「${saved.word}」已标红旗，打开「背单词 · 闪卡」面板可重写助记。` : `已取消「${saved.word}」的红旗。`,
           words: [
             {
               word: saved.word,
@@ -395,10 +395,10 @@ function makeVocabTool(store) {
       const limitHint = anki ? `（Anki 建议明日新词上限 ${anki.recommended_new_limit} 个）` : ''
       return {
         ok: true,
-        headline: effectiveWords.length ? `重点难词 ${effectiveWords.length} 个` : '生词本还是空的',
+        headline: effectiveWords.length ? `重点难词 ${effectiveWords.length} 个` : '词本还是空的',
         message: effectiveWords.length
           ? `挑出 ${effectiveWords.length} 个需要多看两眼的词${limitHint}：`
-          : '生词本目前还没有词，可以把生词发给我或去面板导入 Anki 备份。',
+          : '词本目前还是空的，打开「背单词」选个词包就能开背。',
         words: effectiveWords.map((w) => ({
           word: w.word,
           meaning: w.meaning || '',

@@ -1,13 +1,28 @@
 /**
- * dsh-go-study (学习搭子 · 背单词/错题本/Anki)
+ * dsh-go-study (学习搭子 · 背单词 / 错题本 / Anki)
  *
  * Host entry for DeepSeek Harness & DSH Go.
  * Only `tools` is in top-level `inject`; `systemPrompt`, `commands`, and `dshGo`
  * are injected optionally so the plugin starts cleanly on every host.
  */
-import { analyzeAnkiCollection, exportAnkiUpdateTsv, extractSqliteFromArchive, parseVocabDelimited } from './anki.mjs'
+import { statSync } from 'node:fs'
+import {
+  analyzeAnkiCollection,
+  discoverAnkiFile,
+  exportAnkiUpdateTsv,
+  extractSqliteFromArchive,
+  parseVocabDelimited,
+  readAnkiFileSnapshot,
+} from './anki.mjs'
 import { buildStudyPromptBlock, DEFAULT_PROMPT_BUDGET } from './prompt.mjs'
-import { consolidateMemory, createAutoReviewer, rewriteFlaggedMnemonics } from './reviewer.mjs'
+import {
+  consolidateMemory,
+  createAutoReviewer,
+  extractMistakeFromDialogue,
+  extractRecentDialogue,
+  rewriteFlaggedMnemonics,
+  rewriteSingleMnemonic,
+} from './reviewer.mjs'
 import { createStudyStore } from './store.mjs'
 import { registerStudyTools } from './tools.mjs'
 import {
@@ -19,9 +34,18 @@ import {
   vocabPanelData,
   vocabPanelView,
 } from './views.mjs'
+import { getWordPack } from './wordbooks.mjs'
 
 export const name = 'dsh-go-study'
 export const inject = ['tools']
+
+const AUTO_SYNC_COOLDOWN_MS = 10_000
+
+function shortText(text, maxChars) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (s.length <= maxChars) return s
+  return `${s.slice(0, Math.max(1, maxChars - 1))}…`
+}
 
 function clipMessageSnippet(raw) {
   return String(raw || '')
@@ -46,13 +70,44 @@ function buildStoryQuizPrompt(store, locale) {
   const picked = hard.length ? hard : store.listVocab({ limit: 6 }).words
   if (picked.length === 0) {
     return en
-      ? 'My vocab notebook is empty. Give me 5 high-frequency exam words to start and save them.'
-      : '我生词本还是空的，先给我挑 5 个高频考研英语词并帮我存进生词本吧。'
+      ? 'My vocab deck is empty. Give me 5 useful everyday words to start and save them.'
+      : '我词本还是空的，先挑 5 个实用高频词帮我存进词本吧。'
   }
   const wordList = picked.map((w) => (w.meaning ? `${w.word}（${w.meaning.slice(0, 24)}）` : w.word)).join('、')
   return en
     ? `Use these tricky words in one short funny paragraph, then quiz me on 2 of them with a dsh-ui quiz card: ${wordList}`
-    : `帮我用这几个总忘的单词编一个好笑的短语境故事（标注中文意思），最后出一道选择题考考我：${wordList}`
+    : `用这几个总忘的词编一个好笑的小短文（标出中文意思），最后出 1 道选择题考考我：${wordList}`
+}
+
+function applyAnkiAnalysisToStore(store, analysis, sourceLabel) {
+  const mergedWords = [
+    ...analysis.flagged_words,
+    ...analysis.stubborn_words.filter(
+      (sw) => !analysis.flagged_words.some((fw) => fw.word.toLowerCase() === sw.word.toLowerCase()),
+    ),
+  ]
+  store.saveAnkiSnapshot(
+    {
+      target_deck: analysis.target_deck,
+      recommended_new_limit: analysis.decision.recommended_limit,
+      reason: analysis.decision.reason,
+      overload_brake: analysis.decision.overload_brake,
+      again_rate_3d: analysis.decision.eff_again_rate,
+      due_tomorrow: analysis.decision.telemetry.tomorrow_due_reviews,
+      stubborn_count: analysis.stubborn_words.length,
+      flagged_count: analysis.flagged_words.length,
+    },
+    mergedWords,
+  )
+  store.addRecord(
+    {
+      summary: analysis.record_summary,
+      subject_label: 'vocab',
+      topic: 'Anki 复习同步',
+      source_ref: sourceLabel || 'AnkiDroid',
+    },
+    { dedupeByHash: true },
+  )
 }
 
 function handleSlashCommand(store, rawInput) {
@@ -60,12 +115,12 @@ function handleSlashCommand(store, rawInput) {
   if (!input || input === 'status') {
     const s = store.getStats()
     return [
-      `学习搭子当前状态：`,
-      `- 学习记录：${s.records} 条（待整理进画像：${s.pendingReview} 条）`,
-      `- 待改错因：${s.activeMistakes} 条（已改掉：${s.resolvedMistakes} 条）`,
-      `- 生词本：${s.vocabCount} 词（标红旗：${s.flaggedWords} 词）`,
+      '学习搭子当前状态：',
+      `- 词本：${s.vocabCount} 词（标红旗 ${s.flaggedWords} 词）`,
+      `- 待改错因：${s.activeMistakes} 条（已改掉 ${s.resolvedMistakes} 条）`,
+      `- 学习记录：${s.records} 条（待整理 ${s.pendingReview} 条）`,
       s.recommendedNewLimit !== null ? `- Anki 明日建议新词上限：${s.recommendedNewLimit} 个` : '',
-      '快捷用法：/study add <单词> <释义> ｜ /study export',
+      '快捷用法：/study add <词条> <释义> ｜ /study export',
     ]
       .filter(Boolean)
       .join('\n')
@@ -78,11 +133,11 @@ function handleSlashCommand(store, rawInput) {
     const spaceIdx = rest.indexOf(' ')
     const word = (spaceIdx > 0 ? rest.slice(0, spaceIdx) : rest).trim()
     const meaning = (spaceIdx > 0 ? rest.slice(spaceIdx + 1) : '').trim()
-    if (!word) return '格式：/study add <单词> <释义>'
+    if (!word) return '格式：/study add <词条> <释义>'
     store.upsertWord({ word, meaning, source: 'command' })
-    return `已把「${word}」${meaning ? `（${meaning}）` : ''}放进生词本。`
+    return `已把「${word}」${meaning ? `（${meaning}）` : ''}放进词本。`
   }
-  return '可用指令：/study ｜ /study add <单词> <释义> ｜ /study export'
+  return '可用指令：/study ｜ /study add <词条> <释义> ｜ /study export'
 }
 
 export function apply(ctx, options = {}) {
@@ -91,11 +146,65 @@ export function apply(ctx, options = {}) {
   const promptBudget = Number(options.promptBudgetChars) || DEFAULT_PROMPT_BUDGET
   const ankiMinutes = Number(options.ankiTargetMinutes) || 10
   const ankiDeck = typeof options.ankiTargetDeck === 'string' ? options.ankiTargetDeck : ''
+  const ankiScanConfig = options.ankiScanConfig || undefined
 
-  // 1. Register the 3 core tools + defensive read-only tool cards.
+  // Per-session UI state for the flashcard deck (in-memory, light).
+  const vocabUiStates = new Map()
+  const getVocabUi = (scope) => {
+    const key = scope?.sessionId || '_default'
+    let state = vocabUiStates.get(key)
+    if (!state) {
+      state = { currentWord: '', revealed: false, selectedPack: 'cet', ankiHint: '' }
+      vocabUiStates.set(key, state)
+    }
+    return state
+  }
+
+  let lastAutoSyncCheckMs = 0
+  const syncFromFilePath = (filePath, label, { onlyIfChanged = false } = {}) => {
+    const saved = store.getAnkiSource()
+    const st = statSync(filePath)
+    if (
+      onlyIfChanged &&
+      saved &&
+      saved.path === filePath &&
+      Number(saved.mtime_ms) === Number(st.mtimeMs) &&
+      Number(saved.size) === Number(st.size)
+    ) {
+      return { changed: false, stat: st }
+    }
+    const snap = readAnkiFileSnapshot(filePath, {
+      config: { target_minutes_per_day: ankiMinutes, target_deck: ankiDeck },
+    })
+    applyAnkiAnalysisToStore(store, snap.analysis, label || snap.stat.name)
+    store.setAnkiSource({
+      path: filePath,
+      label: label || snap.stat.name,
+      mtimeMs: snap.stat.mtimeMs,
+      size: snap.stat.size,
+    })
+    return { changed: true, analysis: snap.analysis, stat: snap.stat }
+  }
+
+  const maybeAutoSyncAnki = () => {
+    const now = Date.now()
+    if (now - lastAutoSyncCheckMs < AUTO_SYNC_COOLDOWN_MS) return false
+    lastAutoSyncCheckMs = now
+    const saved = store.getAnkiSource()
+    if (!saved?.path) return false
+    try {
+      const res = syncFromFilePath(saved.path, saved.label, { onlyIfChanged: true })
+      return res.changed
+    } catch {
+      // Quietly skip auto-sync if the file moved or permission changed.
+      return false
+    }
+  }
+
+  // 1. Register the 3 core tools + read-only tool cards.
   registerStudyTools(ctx, store)
 
-  // 2. Idle & cross-day memory consolidation (no cron/daemon required).
+  // 2. Idle & cross-day memory consolidation (no background cron required).
   const autoReviewer = createAutoReviewer(store, ctx, autoEnabled, {
     idleDelayMs: options.idleDelayMs,
     minPending: options.minPendingForIdle,
@@ -103,7 +212,7 @@ export function apply(ctx, options = {}) {
   ctx.effect(() => () => autoReviewer.dispose())
   ctx.on('session/event', () => autoReviewer.notifyActivity())
 
-  // 3. Optional system-prompt memory block (works on DSH Web, CLI, and DSH Go).
+  // 3. Optional system-prompt memory block.
   ctx.inject(['systemPrompt'], (sctx) => {
     const sp = sctx.get('systemPrompt')
     const entry = {
@@ -127,8 +236,8 @@ export function apply(ctx, options = {}) {
     if (typeof commands?.register !== 'function') return
     const dispose = commands.register({
       name: 'study',
-      description: '查看学习记忆、快速收生词或导出档案摘要',
-      input: { hint: 'add <单词> <释义> | export' },
+      description: '查看学习记忆、快速加词或导出档案摘要',
+      input: { hint: 'add <词条> <释义> | export' },
       handler: async (invocation) => ({
         kind: 'message',
         text: handleSlashCommand(store, invocation?.rawInput),
@@ -148,10 +257,54 @@ export function apply(ctx, options = {}) {
       watch(() => emit(buildStripData(store.getStats(), caps?.locale))),
     )
 
-    sctx.dshGo.on('quiz-vocab', (_scope, event) => ({
-      insert: buildStoryQuizPrompt(store, event?.locale),
-    }))
+    // Capsule 2: smart error-cause logger (silent distill on active chat, native form on blank chat).
+    sctx.dshGo.on('log-mistake', (scope, event) => {
+      const en = isEnglish(event?.locale)
+      let events = []
+      try {
+        const session = ctx.get('sessions')?.get?.(scope?.sessionId)
+        if (typeof session?.snapshotEvents === 'function') {
+          events = session.snapshotEvents()
+        }
+      } catch {
+        events = []
+      }
+      const dialogue = extractRecentDialogue(events, 6)
+      if (!dialogue.hasSubstantiveChat) {
+        return { type: 'open', page: 'panel:study-memory' }
+      }
+      return {
+        pending: { label: en ? 'Logging error…' : '正在提炼错因…', timeoutMs: 45_000 },
+        result: async (signal) => {
+          const extracted = await extractMistakeFromDialogue(dialogue.turns, ctx, { signal })
+          const { mistake, bumped } = store.addOrBumpMistake({
+            title: extracted.title,
+            detail: extracted.detail,
+            subject: extracted.subject,
+          })
+          if (extracted.summary) {
+            store.addRecord(
+              {
+                summary: extracted.summary,
+                subject_label: extracted.subject || undefined,
+                topic: mistake.title,
+                source_ref: 'quick-log',
+              },
+              { dedupeByHash: true },
+            )
+          }
+          const toastText = en
+            ? shortText(bumped ? `Logged (${mistake.count}x): ${mistake.title}` : `Logged: ${mistake.title}`, 40)
+            : shortText(bumped ? `再记错因(${mistake.count}次)：${mistake.title}` : `已记下错因：${mistake.title}`, 40)
+          return [
+            { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale) },
+            { type: 'toast', text: toastText },
+          ]
+        },
+      }
+    })
 
+    // Message long-press actions (0-token instant local save).
     sctx.dshGo.on('remember-reply', (scope, event) => {
       const en = isEnglish(event?.locale)
       const snippet = clipMessageSnippet(scope?.message).slice(0, 1200)
@@ -177,24 +330,40 @@ export function apply(ctx, options = {}) {
         toast: en
           ? bumped
             ? `Logged again (${mistake.count}x)`
-            : 'Saved to recurring errors'
+            : 'Saved to mistake book'
           : bumped
             ? `已累加错因（${mistake.count} 次）`
-            : '已记入常犯错因本',
+            : '已记入错因本',
       }
     })
 
+    // Panel 1: Study memory & inline mistake form.
     sctx.dshGo.panel('study-memory', {
       view: (scope, caps) => memoryPanelView(store, scope, caps),
       data: (_scope, emit, caps) => watch(() => emit(memoryPanelData(store, caps?.locale))),
       actions: {
-        'start-chat': (_scope, event) => ({
-          insert: isEnglish(event?.locale)
-            ? 'Give me one quick practice question to try out Study Buddy, and remember what happens.'
-            : '先给我出一道小练习题试试「学习搭子」，做完帮我揪错因并记住进度。',
-        }),
+        'add-mistake': (_scope, event) => {
+          const en = isEnglish(event?.locale)
+          const values = event?.value?.values || {}
+          const title = String(values['data.mistakeForm.title'] || '').trim()
+          const subject = String(values['data.mistakeForm.subject'] || '').trim()
+          const detail = String(values['data.mistakeForm.detail'] || '').trim()
+          if (!title) {
+            return { toast: en ? 'Enter a mistake cause first' : '先写一句错因再保存' }
+          }
+          const { mistake, bumped } = store.addOrBumpMistake({ title, subject, detail })
+          return [
+            { type: 'refresh', id: 'study-memory' },
+            {
+              type: 'toast',
+              text: en
+                ? shortText(bumped ? `Logged (${mistake.count}x)` : `Saved: ${mistake.title}`, 40)
+                : shortText(bumped ? `已累加（${mistake.count} 次）：${mistake.title}` : `已记下：${mistake.title}`, 40),
+            },
+          ]
+        },
         consolidate: (_scope, event) => ({
-          pending: { label: isEnglish(event?.locale) ? 'Consolidating…' : '正在整理记忆…', timeoutMs: 60_000 },
+          pending: { label: isEnglish(event?.locale) ? 'Refreshing…' : '正在整理记忆…', timeoutMs: 60_000 },
           result: async (signal) => {
             const en = isEnglish(event?.locale)
             const res = await consolidateMemory(store, ctx, { signal, force: true })
@@ -204,7 +373,7 @@ export function apply(ctx, options = {}) {
                 { type: 'toast', text: en ? `Updated (${res.processed} notes)` : `已更新画像（整理 ${res.processed} 条）` },
               ]
             }
-            return { toast: res.reason || (en ? 'Nothing new to consolidate' : '暂时没有新内容') }
+            return { toast: res.reason || (en ? 'Nothing new to refresh' : '暂时没有新内容') }
           },
         }),
         'copy-summary': (_scope, event) => [
@@ -216,7 +385,7 @@ export function apply(ctx, options = {}) {
           const en = isEnglish(event?.locale)
           return {
             insert: en
-              ? `Give me 1 targeted practice question to test my recurring mistake: "${title}". Wait for my answer before explaining.`
+              ? `Give me 1 practice question targeting my recurring mistake: "${title}". Wait for my answer before explaining.`
               : `针对我常犯的错因「${title}」，出 1 道同类练习题考考我。先别给答案，等我做完再帮我查错。`,
           }
         },
@@ -224,9 +393,9 @@ export function apply(ctx, options = {}) {
           const id = String(event?.value?.id || '')
           const en = isEnglish(event?.locale)
           const updated = id ? store.resolveMistake(id, true) : null
-          if (!updated) return { toast: en ? 'Error item not found' : '未找到这条错因' }
+          if (!updated) return { toast: en ? 'Mistake not found' : '未找到这条错因' }
           return [
-            { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale) },
+            { type: 'refresh', id: 'study-memory' },
             { type: 'toast', text: en ? 'Marked fixed' : '已标为改掉，继续保持' },
           ]
         },
@@ -246,18 +415,210 @@ export function apply(ctx, options = {}) {
       },
     })
 
+    // Panel 2: Zero-token flashcard deck, built-in word packs & AnkiDroid auto-sync.
     sctx.dshGo.panel('anki-vocab', {
-      view: (scope, caps) => vocabPanelView(store, scope, caps),
-      data: (_scope, emit, caps) => watch(() => emit(vocabPanelData(store, caps?.locale))),
+      view: (scope, caps) => {
+        maybeAutoSyncAnki()
+        const ui = getVocabUi(scope)
+        const queueInfo = store.getFlashcardQueue({ preferredWord: ui.currentWord })
+        ui.currentWord = queueInfo.current?.word || ''
+        return vocabPanelView(store, scope, caps, ui)
+      },
+      data: (scope, emit, caps) => {
+        maybeAutoSyncAnki()
+        return watch(() => {
+          const ui = getVocabUi(scope)
+          const queueInfo = store.getFlashcardQueue({ preferredWord: ui.currentWord })
+          ui.currentWord = queueInfo.current?.word || ''
+          emit(vocabPanelData(store, caps?.locale, ui))
+        })
+      },
       actions: {
+        'load-pack': (scope, event) => {
+          const en = isEnglish(event?.locale)
+          const ui = getVocabUi(scope)
+          const packId = String(event?.value?.values?.['data.packForm.pack'] || ui.selectedPack || 'cet').trim()
+          const pack = getWordPack(packId)
+          if (!pack) {
+            return { toast: en ? 'Pick a word pack first' : '先选一套词包' }
+          }
+          ui.selectedPack = pack.id
+          const { imported, skipped } = store.importWordPack(pack.id, pack.words)
+          const queueInfo = store.getFlashcardQueue()
+          ui.currentWord = queueInfo.current?.word || ''
+          ui.revealed = false
+          const packLabel = en ? pack.label.en : pack.label.zh
+          const toastText = en
+            ? `Added ${imported} words from ${packLabel}`
+            : imported > 0
+              ? `已导入「${packLabel}」${imported} 词，开背吧`
+              : `「${packLabel}」已在词本中（跳过 ${skipped} 词）`
+          return [
+            { type: 'refresh', id: 'anki-vocab' },
+            { type: 'toast', text: shortText(toastText, 40) },
+          ]
+        },
+        'add-word': (scope, event) => {
+          const en = isEnglish(event?.locale)
+          const values = event?.value?.values || {}
+          const word = String(values['data.addWordForm.word'] || '').trim()
+          const meaning = String(values['data.addWordForm.meaning'] || '').trim()
+          const mnemonic = String(values['data.addWordForm.mnemonic'] || '').trim()
+          if (!word) {
+            return { toast: en ? 'Enter a word or term first' : '先填上词条再保存' }
+          }
+          const { word: entry, created } = store.upsertWord({ word, meaning, mnemonic, source: 'manual' })
+          const ui = getVocabUi(scope)
+          ui.currentWord = entry.word
+          ui.revealed = false
+          return [
+            { type: 'refresh', id: 'anki-vocab' },
+            {
+              type: 'toast',
+              text: en
+                ? shortText(created ? `Added: ${entry.word}` : `Updated: ${entry.word}`, 40)
+                : shortText(created ? `已加入词本：${entry.word}` : `已更新：${entry.word}`, 40),
+            },
+          ]
+        },
+        'reveal-card': (scope) => {
+          const ui = getVocabUi(scope)
+          ui.revealed = true
+          return { type: 'refresh', id: 'anki-vocab' }
+        },
+        'card-know': (scope, event) => {
+          const en = isEnglish(event?.locale)
+          const ui = getVocabUi(scope)
+          const current = store.getFlashcardQueue({ preferredWord: ui.currentWord }).current
+          if (!current) return { toast: en ? 'No words yet' : '词本还是空的' }
+          store.reviewWord(current.word, 'know')
+          const next = store.getFlashcardQueue({ excludeWord: current.word }).current
+          ui.currentWord = next?.word || ''
+          ui.revealed = false
+          return [
+            { type: 'refresh', id: 'anki-vocab' },
+            { type: 'toast', text: en ? 'Marked familiar' : '已记熟练，下一张' },
+          ]
+        },
+        'card-forgot': (scope, event) => {
+          const en = isEnglish(event?.locale)
+          const ui = getVocabUi(scope)
+          const current = store.getFlashcardQueue({ preferredWord: ui.currentWord }).current
+          if (!current) return { toast: en ? 'No words yet' : '词本还是空的' }
+          store.reviewWord(current.word, 'forgot')
+          const next = store.getFlashcardQueue({ excludeWord: current.word }).current
+          ui.currentWord = next?.word || ''
+          ui.revealed = false
+          return [
+            { type: 'refresh', id: 'anki-vocab' },
+            { type: 'toast', text: en ? 'Re-queued for review' : '遗忘 +1，稍后重背' },
+          ]
+        },
+        'card-flag-rewrite': (scope, event) => {
+          const en = isEnglish(event?.locale)
+          const ui = getVocabUi(scope)
+          const current = store.getFlashcardQueue({ preferredWord: ui.currentWord }).current
+          if (!current) return { toast: en ? 'No card selected' : '没有选中的词条' }
+          const targetWord = current.word
+          return {
+            pending: { label: en ? 'Rewriting hook…' : '正在换新助记…', timeoutMs: 45_000 },
+            result: async (signal) => {
+              const res = await rewriteSingleMnemonic(store, ctx, targetWord, { signal })
+              ui.currentWord = targetWord
+              ui.revealed = true
+              if (res.status === 'updated') {
+                return [
+                  { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) },
+                  { type: 'toast', text: en ? `Updated hook: ${targetWord}` : shortText(`已换助记：${targetWord}`, 40) },
+                ]
+              }
+              return [
+                { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) },
+                { type: 'toast', text: shortText(res.reason || (en ? 'Flagged for later' : '已标红旗，稍后再试'), 40) },
+              ]
+            },
+          }
+        },
+        'focus-word': (scope, event) => {
+          const word = String(event?.value?.word || '').trim()
+          if (!word) return undefined
+          const ui = getVocabUi(scope)
+          ui.currentWord = word
+          ui.revealed = false
+          return { type: 'refresh', id: 'anki-vocab' }
+        },
+        'sync-anki': (scope, event) => {
+          const en = isEnglish(event?.locale)
+          const ui = getVocabUi(scope)
+          const saved = store.getAnkiSource()
+          if (saved?.path) {
+            try {
+              const res = syncFromFilePath(saved.path, saved.label, { onlyIfChanged: true })
+              ui.ankiHint = ''
+              if (!res.changed) {
+                return { toast: en ? 'Already up to date' : '已是最新同步状态' }
+              }
+              const next = store.getFlashcardQueue({ preferredWord: ui.currentWord }).current
+              ui.currentWord = next?.word || ''
+              return [
+                { type: 'refresh', id: 'anki-vocab' },
+                {
+                  type: 'toast',
+                  text: en
+                    ? `Synced! New limit: ${res.analysis.decision.recommended_limit}`
+                    : `同步完成：建议明日新词上限 ${res.analysis.decision.recommended_limit} 个`,
+                },
+              ]
+            } catch {
+              // Saved path disappeared or got blocked; re-run discovery below.
+            }
+          }
+
+          const discovered = discoverAnkiFile(ankiScanConfig)
+          if (discovered.found) {
+            try {
+              const res = syncFromFilePath(discovered.path, discovered.name, { onlyIfChanged: false })
+              ui.ankiHint = ''
+              const next = store.getFlashcardQueue({ preferredWord: ui.currentWord }).current
+              ui.currentWord = next?.word || ''
+              return [
+                { type: 'refresh', id: 'anki-vocab' },
+                {
+                  type: 'toast',
+                  text: en
+                    ? `Linked! New limit: ${res.analysis.decision.recommended_limit}`
+                    : shortText(`已直连 ${discovered.name}：新词上限 ${res.analysis.decision.recommended_limit}`, 40),
+                },
+              ]
+            } catch (err) {
+              ui.ankiHint = en
+                ? 'Found an Anki file but could not parse it. Try exporting a .colpkg without media.'
+                : `扫到了文件但没读开：${shortText(err?.message || '请导出不含媒体的 .colpkg', 48)}`
+              return [
+                { type: 'refresh', id: 'anki-vocab' },
+                { type: 'toast', text: en ? 'Could not parse Anki file' : '扫到了文件，但没能解析成功' },
+              ]
+            }
+          }
+
+          ui.ankiHint = en
+            ? 'No AnkiDroid database found. Pick a backup manually, or export once to Download / enable legacy folder for one-tap sync.'
+            : '没扫到 AnkiDroid 数据库。可先手动选文件；在 AnkiDroid 导出一次到下载目录，或开启旧版目录后就能一键直连。'
+          return [
+            { type: 'refresh', id: 'anki-vocab' },
+            { type: 'toast', text: en ? 'Pick your Anki backup file' : '没扫到数据库，请选一次备份文件' },
+            { type: 'pickFile', action: 'anki-selected', maxFiles: 1 },
+          ]
+        },
         'pick-anki': () => ({ type: 'pickFile', action: 'anki-selected', maxFiles: 1 }),
-        'anki-selected': (_scope, event) => {
+        'anki-selected': (scope, event) => {
           const en = isEnglish(event?.locale)
           const selection = event?.value
           if (!selection || selection.status === 'cancelled') return undefined
           if (selection.status === 'error' || !selection.files?.length) {
-            return { toast: en ? 'Could not read the selected file' : '未能读取所选文件，请重试' }
+            return { toast: en ? 'Could not read the selected file' : '没能读取所选文件，请重试' }
           }
+          const ui = getVocabUi(scope)
           const wasEmpty = isVocabEmpty(store)
           const file = selection.files[0]
           const bytes = sctx.dshGo.readPickedFile(file.handle)
@@ -266,75 +627,52 @@ export function apply(ctx, options = {}) {
             if (lowerName.endsWith('.tsv') || lowerName.endsWith('.csv') || lowerName.endsWith('.txt')) {
               const parsed = parseVocabDelimited(bytes)
               if (parsed.length === 0) {
-                return { toast: en ? 'No words found in file' : '文件里没读到有效单词' }
+                return { toast: en ? 'No words found in file' : '文件里没读到词条' }
               }
               for (const item of parsed) store.upsertWord(item)
+              const next = store.getFlashcardQueue({ preferredWord: ui.currentWord }).current
+              ui.currentWord = next?.word || ''
+              ui.revealed = false
+              ui.ankiHint = ''
               return [
                 wasEmpty
                   ? { type: 'refresh', id: 'anki-vocab' }
-                  : { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale) },
-                { type: 'toast', text: en ? `Imported ${parsed.length} words` : `已导入 ${parsed.length} 个单词` },
+                  : { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) },
+                { type: 'toast', text: en ? `Imported ${parsed.length} words` : `已导入 ${parsed.length} 个词条` },
               ]
             }
             const { sqliteBytes } = extractSqliteFromArchive(bytes)
             const analysis = analyzeAnkiCollection(sqliteBytes, {
-              config: {
-                target_minutes_per_day: ankiMinutes,
-                target_deck: ankiDeck,
-              },
+              config: { target_minutes_per_day: ankiMinutes, target_deck: ankiDeck },
             })
-            const mergedWords = [
-              ...analysis.flagged_words,
-              ...analysis.stubborn_words.filter(
-                (sw) => !analysis.flagged_words.some((fw) => fw.word.toLowerCase() === sw.word.toLowerCase()),
-              ),
-            ]
-            store.saveAnkiSnapshot(
-              {
-                target_deck: analysis.target_deck,
-                recommended_new_limit: analysis.decision.recommended_limit,
-                reason: analysis.decision.reason,
-                overload_brake: analysis.decision.overload_brake,
-                again_rate_3d: analysis.decision.eff_again_rate,
-                due_tomorrow: analysis.decision.telemetry.tomorrow_due_reviews,
-                stubborn_count: analysis.stubborn_words.length,
-                flagged_count: analysis.flagged_words.length,
-              },
-              mergedWords,
-            )
-            store.addRecord(
-              {
-                summary: analysis.record_summary,
-                subject_label: 'english',
-                topic: 'Anki 词汇复习同步',
-                source_ref: 'AnkiDroid backup (read-only)',
-              },
-              { dedupeByHash: true },
-            )
+            applyAnkiAnalysisToStore(store, analysis, file.name || 'Anki backup')
+            const next = store.getFlashcardQueue({ preferredWord: ui.currentWord }).current
+            ui.currentWord = next?.word || ''
+            ui.revealed = false
+            ui.ankiHint = ''
             return [
-              wasEmpty
-                ? { type: 'refresh', id: 'anki-vocab' }
-                : { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale) },
+              { type: 'refresh', id: 'anki-vocab' },
               {
                 type: 'toast',
                 text: en
-                  ? `Done! Suggested new limit: ${analysis.decision.recommended_limit}`
+                  ? `Done! New limit: ${analysis.decision.recommended_limit}`
                   : `分析完成：明天建议新词上限 ${analysis.decision.recommended_limit} 个`,
               },
             ]
           } catch (err) {
-            return { toast: String(err?.message || (en ? 'Import failed' : '导入失败')).slice(0, 80) }
+            return { toast: shortText(String(err?.message || (en ? 'Import failed' : '导入失败')), 40) }
           }
         },
-        'toggle-flag': (_scope, event) => {
+        'toggle-flag': (scope, event) => {
           const en = isEnglish(event?.locale)
+          const ui = getVocabUi(scope)
           const word = String(event?.value?.word || '').trim()
           if (!word) return undefined
           const current = store.listVocab({ limit: 500 }).words.find((w) => w.word.toLowerCase() === word.toLowerCase())
           const nextFlag = current ? !current.flagged : true
           store.flagWord(word, nextFlag)
           return [
-            { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale) },
+            { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) },
             {
               type: 'toast',
               text: en
@@ -347,21 +685,22 @@ export function apply(ctx, options = {}) {
             },
           ]
         },
-        'rewrite-flags': (_scope, event) => ({
+        'rewrite-flags': (scope, event) => ({
           pending: { label: isEnglish(event?.locale) ? 'Rewriting…' : '正在重写助记…', timeoutMs: 60_000 },
           result: async (signal) => {
             const en = isEnglish(event?.locale)
+            const ui = getVocabUi(scope)
             const res = await rewriteFlaggedMnemonics(store, ctx, { signal })
             if (res.status === 'updated') {
               return [
-                { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale) },
+                { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) },
                 {
                   type: 'toast',
-                  text: en ? `Updated ${res.updated} mnemonic(s)` : `已重写 ${res.updated} 个红旗词助记`,
+                  text: en ? `Updated ${res.updated} hook(s)` : `已重写 ${res.updated} 个红旗词助记`,
                 },
               ]
             }
-            return { toast: res.reason || (en ? 'Nothing to rewrite' : '没有需要重写的红旗词') }
+            return { toast: shortText(res.reason || (en ? 'Nothing to rewrite' : '没有需要重写的红旗词'), 40) }
           },
         }),
         'story-quiz': (_scope, event) => ({
@@ -371,7 +710,7 @@ export function apply(ctx, options = {}) {
           const en = isEnglish(event?.locale)
           const { words } = store.listVocab({ limit: 200 })
           if (words.length === 0) {
-            return { toast: en ? 'Vocab notebook is empty' : '生词本还是空的' }
+            return { toast: en ? 'Deck is empty' : '词本还是空的' }
           }
           return [
             { type: 'copy', text: exportAnkiUpdateTsv(words) },
@@ -379,7 +718,7 @@ export function apply(ctx, options = {}) {
               type: 'toast',
               text: en
                 ? `Copied ${words.length} words TSV`
-                : `已复制 ${words.length} 词 TSV，在 AnkiDroid 选按首列更新导入`,
+                : `已复制 ${words.length} 词 TSV，可导入 AnkiDroid`,
             },
           ]
         },

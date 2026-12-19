@@ -1,7 +1,7 @@
 {
   "name": "dsh-go-study",
-  "version": "0.1.1",
-  "description": "Zero-config on-device study memory, error-cause tracker, vocabulary notebook & read-only AnkiDroid helper for DSH Go and DeepSeek Harness.",
+  "version": "0.2.0",
+  "description": "学习搭子：装完即用的 DSH Go 原生背单词闪卡、错因本与 AnkiDroid 同步助手，数据全存手机本地，不联网。",
   "author": "Postgrad Study Engine contributors",
   "license": "MIT",
   "type": "module",
@@ -32,10 +32,10 @@
     "deepseek-harness",
     "dsh-go",
     "study",
-    "memory",
+    "flashcard",
     "vocab",
     "anki",
-    "spaced-repetition"
+    "memory"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs"
@@ -75,24 +75,24 @@
       ],
       "composer.actions": [
         {
+          "id": "open-vocab",
+          "label": {
+            "zh": "背单词",
+            "en": "Flashcards"
+          },
+          "icon": "repeat",
+          "effect": {
+            "type": "open",
+            "page": "panel:anki-vocab"
+          }
+        },
+        {
           "id": "log-mistake",
           "label": {
             "zh": "记错题",
             "en": "Log error"
           },
-          "icon": "bug",
-          "effect": {
-            "type": "insert",
-            "text": "帮我找出刚才这道题我最早卡住的错因，并用学习搭子记住这次学习记录和错因。"
-          }
-        },
-        {
-          "id": "quiz-vocab",
-          "label": {
-            "zh": "抽查单词",
-            "en": "Quiz words"
-          },
-          "icon": "sparkle"
+          "icon": "bug"
         }
       ],
       "message.actions": [
@@ -115,28 +115,28 @@
       ],
       "panels": [
         {
+          "id": "anki-vocab",
+          "title": {
+            "zh": "背单词 · 闪卡",
+            "en": "Flashcards"
+          },
+          "icon": "repeat",
+          "placement": [
+            "features",
+            "plugin"
+          ]
+        },
+        {
           "id": "study-memory",
           "title": {
-            "zh": "学习记忆与错因",
-            "en": "Memory & Errors"
+            "zh": "错因本与记忆",
+            "en": "Errors & Memory"
           },
           "icon": "book",
           "placement": [
             "session.tab",
             "features",
             "chat.panel"
-          ]
-        },
-        {
-          "id": "anki-vocab",
-          "title": {
-            "zh": "背单词 · Anki",
-            "en": "Vocab & Anki"
-          },
-          "icon": "repeat",
-          "placement": [
-            "features",
-            "plugin"
           ]
         }
       ]

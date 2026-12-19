@@ -1,13 +1,13 @@
 {
   "name": "dsh-go-study",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "title": {
-    "zh": "学习搭子 · 背单词/错题本/Anki",
-    "en": "Study Buddy · Vocab, Errors & Anki"
+    "zh": "学习搭子 · 闪卡背词与错因本",
+    "en": "Study Buddy · Flashcards & Errors"
   },
   "summary": {
-    "zh": "装完即用的手机学习记忆与背词助手：跨聊天记住你的学习进度，做错题自动帮你揪错因、攒成常犯错因本，下次刷题主动提醒；自带生词本与红旗助记重写，支持直接导入 AnkiDroid 备份（.colpkg/.tsv）挑出总忘词与红旗词、给出次日新词限额建议并导回更新。纯本机运行零配置不断连，适合考研、考公、四六级、雅思及各类长期自学。",
-    "en": "Zero-config on-device study memory and vocab companion for DSH Go: remembers your progress across chats, tracks recurring mistake causes with one-tap practice, includes a vocab notebook with red-flag mnemonic rewrites, and reads AnkiDroid .colpkg/.tsv backups locally (read-only, skips personal mnemonic fields) to suggest tomorrow's new-card limit, surface stubborn/flagged words, and export TSV updates. Runs fully offline with no MCP server or GitHub setup."
+    "zh": "点开即用的本地学习小工具：内置四六级、考研、雅思托福、日常职场 4 套高频词包，原地翻面背词（认识/忘了/划红旗换助记）不耗额度；做完题点「记错题」后台静默提炼错因落盘，空白对话直接弹原生表单随手记，旧错因一键「已改掉」或「出同类题」；有 AnkiDroid 的话支持一键自动扫盘直连与增量同步。记录都存在手机本地，不联网。",
+    "en": "Zero-config local study companion for DSH Go: built-in word packs (CET, Grad Exam, IELTS/TOEFL, Daily/Work) with a zero-token flashcard deck, silent background error-cause logging from recent chats (or an inline native form on blank chats), one-tap resolve or targeted practice, and optional one-tap AnkiDroid auto-scan sync. Everything stays on your phone, offline."
   },
   "category": "memory",
   "tags": [
@@ -18,13 +18,13 @@
   ],
   "keywords": [
     "背单词",
+    "闪卡",
     "错题本",
-    "考研",
+    "学习搭子",
     "Anki",
-    "英语",
-    "刷题",
+    "记忆",
     "复习",
-    "遗忘曲线"
+    "四六级"
   ],
   "screenshots": [],
   "homepage": "https://github.com/wysking/postgrad-study-engine"
