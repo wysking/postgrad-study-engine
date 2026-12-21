@@ -4,6 +4,14 @@
 
 A zero-config native **DSH Go** study plugin: FSRS v4.5 flashcards, error-cause tracking, long-term memory, multi-app vocab import, and optional AnkiDroid sync — all stored locally on your phone with no network calls.
 
+## What's in 0.4.0
+
+- **Balanced anti-avalanche MPC v3.1 pacing (offline flashcards & Anki sync parity)**:
+  - **7-day forward time-budget MPC**: Looks ahead across the next 7 days of due reviews against your chosen daily budget (`10 / 15 / 20 / 30` min) so Day-1 troughs never trigger over-admission spikes.
+  - **Asymmetric EWMA strain estimator**: Lowers `Hard` weight to `0.15`; attacks immediately when worsening with enough samples (`today_n1 >= 15`), yet releases multi-day lockout smoothly on healthy recovery days.
+  - **Continuous soft damping + genuine-overload brake**: Scales down smoothly (`α ∈ [0.35, 1.0]`) across `20%–35%` strain without starving progress; brakes to `0` only on real overload (`overdue >= 15`, `strain >= 38%`, or reviews `>= 85%` of budget).
+  - **Cruise floor & safe restart**: Keeps a `4`-word cruise floor when light, restarts safely from `0` to `6` on clear light queues, ramps by `+3/day` up to your cap (`10 / 15 / 20 / 30 / 50`), and displays live regime badge, `α`, 7-day peak, and tomorrow preview (toggleable back to fixed quota anytime).
+
 ## What's in 0.3.0
 
 1. **Zero surprise background token burn**: Both **auto-archive** and **auto-consolidate** are **OFF by default**. Enable them anytime in **Errors & Memory → Settings**; even when enabled, a local keyword pre-filter skips casual chatter/coding turns and background calls disable reasoning effort.

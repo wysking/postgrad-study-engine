@@ -20,6 +20,12 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import {
+  buildLocalTelemetryFromStore,
+  computeAdaptiveDecision,
+  formatAdaptiveBadge,
+  formatAdaptiveReason,
+} from './adaptive.mjs'
 import { createInitialSrs, normalizeRating, previewIntervals, retrievability, scheduleReview } from './srs.mjs'
 
 export const CLIENT_ID = 'dsh-go-study'
@@ -93,6 +99,12 @@ function clampDailyNewLimit(value, fallback = 20) {
   return Math.max(0, Math.min(200, n))
 }
 
+function clampBudgetMinutes(value, fallback = 15) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.round(Math.max(5, Math.min(60, n)) * 10) / 10
+}
+
 function clampRetention(value, fallback = 0.9) {
   const n = Number(value)
   if (!Number.isFinite(n)) return fallback
@@ -111,10 +123,23 @@ function emptyDayBucket() {
     hard_count: 0,
     good_count: 0,
     easy_count: 0,
+    first_rev_count: 0,
+    first_rev_again: 0,
+    first_rev_hard: 0,
+    new_early_count: 0,
+    rev_time_ms: 0,
+    rev_timed_cards: 0,
+    new_time_ms: 0,
+    new_timed_cards: 0,
+    seen_rev_ids: [],
   }
 }
 
-function normalizeDayBucket(raw) {
+function normalizeDayBucket(raw, { keepSeenIds = true } = {}) {
+  const seenIds =
+    keepSeenIds && Array.isArray(raw?.seen_rev_ids)
+      ? Array.from(new Set(raw.seen_rev_ids.map((id) => String(id || '')).filter(Boolean))).slice(-1000)
+      : []
   return {
     reviewed: Math.max(0, Math.floor(Number(raw?.reviewed) || 0)),
     new_learned: Math.max(0, Math.floor(Number(raw?.new_learned) || 0)),
@@ -122,6 +147,15 @@ function normalizeDayBucket(raw) {
     hard_count: Math.max(0, Math.floor(Number(raw?.hard_count) || 0)),
     good_count: Math.max(0, Math.floor(Number(raw?.good_count) || 0)),
     easy_count: Math.max(0, Math.floor(Number(raw?.easy_count) || 0)),
+    first_rev_count: Math.max(0, Math.floor(Number(raw?.first_rev_count) || 0)),
+    first_rev_again: Math.max(0, Math.floor(Number(raw?.first_rev_again) || 0)),
+    first_rev_hard: Math.max(0, Math.floor(Number(raw?.first_rev_hard) || 0)),
+    new_early_count: Math.max(0, Math.floor(Number(raw?.new_early_count) || 0)),
+    rev_time_ms: Math.max(0, Math.floor(Number(raw?.rev_time_ms) || 0)),
+    rev_timed_cards: Math.max(0, Math.floor(Number(raw?.rev_timed_cards) || 0)),
+    new_time_ms: Math.max(0, Math.floor(Number(raw?.new_time_ms) || 0)),
+    new_timed_cards: Math.max(0, Math.floor(Number(raw?.new_timed_cards) || 0)),
+    seen_rev_ids: seenIds,
   }
 }
 
@@ -294,6 +328,8 @@ export function createStudyStore(options = {}) {
     anki_custom_path: '',
     daily_new_limit: 20,
     fsrs_retention: 0.9,
+    adaptive_pacing: true,
+    daily_budget_minutes: 15,
   }
 
   function loadSettingsState() {
@@ -307,6 +343,8 @@ export function createStudyStore(options = {}) {
       anki_custom_path: typeof raw?.anki_custom_path === 'string' ? raw.anki_custom_path.trim().slice(0, 500) : '',
       daily_new_limit: clampDailyNewLimit(raw?.daily_new_limit, 20),
       fsrs_retention: clampRetention(raw?.fsrs_retention, 0.9),
+      adaptive_pacing: raw?.adaptive_pacing !== false,
+      daily_budget_minutes: clampBudgetMinutes(raw?.daily_budget_minutes, 15),
     }
   }
 
@@ -332,6 +370,12 @@ export function createStudyStore(options = {}) {
         patch.daily_new_limit !== undefined ? clampDailyNewLimit(patch.daily_new_limit, current.daily_new_limit) : current.daily_new_limit,
       fsrs_retention:
         patch.fsrs_retention !== undefined ? clampRetention(patch.fsrs_retention, current.fsrs_retention) : current.fsrs_retention,
+      adaptive_pacing:
+        typeof patch.adaptive_pacing === 'boolean' ? patch.adaptive_pacing : current.adaptive_pacing,
+      daily_budget_minutes:
+        patch.daily_budget_minutes !== undefined
+          ? clampBudgetMinutes(patch.daily_budget_minutes, current.daily_budget_minutes)
+          : current.daily_budget_minutes,
     }
     writeJsonAtomic(paths.settings, next)
     notify()
@@ -421,6 +465,7 @@ export function createStudyStore(options = {}) {
       days: {},
       extra_new_quota: null,
       last_undo: null,
+      adaptive_plan: null,
     })
     const days = {}
     if (isPlainObject(data?.days)) {
@@ -444,11 +489,40 @@ export function createStudyStore(options = {}) {
             daySnapshot: isPlainObject(undoRaw.daySnapshot) ? normalizeDayBucket(undoRaw.daySnapshot) : emptyDayBucket(),
           }
         : null
+    const planRaw = data?.adaptive_plan
+    const adaptive_plan =
+      isPlainObject(planRaw) && DATE_RE.test(String(planRaw.day || '')) && Number.isFinite(Number(planRaw.recommended_limit))
+        ? {
+            day: String(planRaw.day),
+            settings_sig: typeof planRaw.settings_sig === 'string' ? planRaw.settings_sig : '',
+            previous_limit:
+              planRaw.previous_limit === null || planRaw.previous_limit === undefined
+                ? null
+                : clampDailyNewLimit(planRaw.previous_limit, 0),
+            recommended_limit: clampDailyNewLimit(planRaw.recommended_limit, 0),
+            regime: typeof planRaw.regime === 'string' ? planRaw.regime : 'time_bound',
+            damping_alpha: Number.isFinite(Number(planRaw.damping_alpha)) ? Number(planRaw.damping_alpha) : 1.0,
+            effective_strain_rate: Number.isFinite(Number(planRaw.effective_strain_rate))
+              ? Number(planRaw.effective_strain_rate)
+              : 0.15,
+            kappa: Number.isFinite(Number(planRaw.kappa)) ? Number(planRaw.kappa) : 1.0,
+            peak_expected_reviews: Number.isFinite(Number(planRaw.peak_expected_reviews))
+              ? Number(planRaw.peak_expected_reviews)
+              : 0,
+            est_review_minutes: Number.isFinite(Number(planRaw.est_review_minutes))
+              ? Number(planRaw.est_review_minutes)
+              : 0,
+            u_time: Number.isFinite(Number(planRaw.u_time)) ? Number(planRaw.u_time) : 0,
+            reason: typeof planRaw.reason === 'string' ? planRaw.reason : '',
+            reason_en: typeof planRaw.reason_en === 'string' ? planRaw.reason_en : '',
+          }
+        : null
     return {
       schema_version: SCHEMA_VERSION,
       days,
       extra_new_quota,
       last_undo,
+      adaptive_plan,
     }
   }
 
@@ -457,7 +531,7 @@ export function createStudyStore(options = {}) {
     const prunedDays = {}
     for (const key of Object.keys(stats.days || {}).sort()) {
       if (DATE_RE.test(key) && key >= minDay && key <= shiftStudyDay(todayKey, 1)) {
-        prunedDays[key] = normalizeDayBucket(stats.days[key])
+        prunedDays[key] = normalizeDayBucket(stats.days[key], { keepSeenIds: key >= todayKey })
       }
     }
     const extra =
@@ -469,9 +543,116 @@ export function createStudyStore(options = {}) {
       days: prunedDays,
       extra_new_quota: extra,
       last_undo: stats.last_undo || null,
+      adaptive_plan: stats.adaptive_plan || null,
     }
     writeJsonAtomic(paths.vocabStats, payload)
     return payload
+  }
+
+  function buildAdaptiveConfigForSettings(settings) {
+    const cap = Math.max(0, settings.daily_new_limit)
+    return {
+      daily_budget_minutes: settings.daily_budget_minutes,
+      desired_retention: settings.fsrs_retention,
+      max_new_per_day: cap,
+      min_cruise_new_per_day: Math.min(4, cap),
+      recovery_floor_new_per_day: Math.min(6, cap),
+      max_daily_increase: 3,
+    }
+  }
+
+  function adaptiveSettingsSig(settings) {
+    return `${settings.adaptive_pacing ? 1 : 0}|${settings.daily_budget_minutes}|${settings.daily_new_limit}|${settings.fsrs_retention.toFixed(2)}`
+  }
+
+  function resolveTodayAdaptivePlan(state, stats, settings, nowDate = nowFn()) {
+    const today = studyDayKey(nowDate)
+    if (!settings.adaptive_pacing) return null
+    const sig = adaptiveSettingsSig(settings)
+    const existing = stats.adaptive_plan
+    if (existing && existing.day === today && existing.settings_sig === sig) {
+      return existing
+    }
+    const hasPriorActiveDay = Object.keys(stats.days || {}).some(
+      (d) => d < today && (Number(stats.days[d]?.reviewed) || 0) > 0,
+    )
+    const canCarryLimit =
+      hasPriorActiveDay &&
+      existing &&
+      existing.day < today &&
+      existing.settings_sig === sig
+    const currentLimit = canCarryLimit ? existing.recommended_limit : null
+    const telemetry = buildLocalTelemetryFromStore({
+      words: state.words,
+      dayBuckets: stats.days,
+      todayKey: today,
+      nowMs: nowDate.getTime(),
+      settings,
+      currentLimit,
+      mode: 'today',
+    })
+    const decision = computeAdaptiveDecision(telemetry, buildAdaptiveConfigForSettings(settings))
+    const plan = {
+      day: today,
+      settings_sig: sig,
+      previous_limit: decision.previous_limit,
+      recommended_limit: decision.recommended_limit,
+      regime: decision.regime,
+      damping_alpha: decision.damping_alpha,
+      effective_strain_rate: decision.effective_strain_rate,
+      kappa: decision.kappa,
+      peak_expected_reviews: decision.peak_expected_reviews,
+      est_review_minutes: decision.est_review_minutes,
+      u_time: decision.u_time,
+      reason: decision.reason,
+      reason_en: decision.reason_en,
+    }
+    if (state.words.length > 0 || existsSync(paths.vocabStats)) {
+      stats.adaptive_plan = plan
+      pruneAndSaveVocabStats(stats, today)
+    }
+    return plan
+  }
+
+  function computeTomorrowPreview(state, stats, settings, todayPlan, nowDate = nowFn()) {
+    if (!settings.adaptive_pacing || state.words.length === 0) return null
+    const today = studyDayKey(nowDate)
+    const currentLimit = todayPlan ? todayPlan.recommended_limit : null
+    const telemetry = buildLocalTelemetryFromStore({
+      words: state.words,
+      dayBuckets: stats.days,
+      todayKey: today,
+      nowMs: nowDate.getTime(),
+      settings,
+      currentLimit,
+      mode: 'tomorrow',
+    })
+    const decision = computeAdaptiveDecision(telemetry, buildAdaptiveConfigForSettings(settings))
+    return {
+      recommended_limit: decision.recommended_limit,
+      regime: decision.regime,
+      badge_zh: formatAdaptiveBadge(decision, 'zh-CN'),
+      badge_en: formatAdaptiveBadge(decision, 'en-US'),
+      damping_alpha: decision.damping_alpha,
+      effective_strain_rate: decision.effective_strain_rate,
+      kappa: decision.kappa,
+      peak_expected_reviews: decision.peak_expected_reviews,
+      est_review_minutes: decision.est_review_minutes,
+      tomorrow_due_reviews: telemetry.tomorrow_due_reviews,
+      overdue_unreviewed: telemetry.overdue_unreviewed,
+      u_time: decision.u_time,
+      reason: formatAdaptiveReason(decision, 'zh-CN'),
+      reason_en: formatAdaptiveReason(decision, 'en-US'),
+    }
+  }
+
+  function getAdaptivePreview(now = nowFn()) {
+    const state = loadVocabState()
+    const stats = loadVocabStatsState()
+    const settings = loadSettingsState()
+    const todayPlan = resolveTodayAdaptivePlan(state, stats, settings, now)
+    const tomorrow = computeTomorrowPreview(state, stats, settings, todayPlan, now)
+    return { today: todayPlan, tomorrow, settings }
   }
 
   function boostDailyNewQuota(delta = 10) {
@@ -489,12 +670,17 @@ export function createStudyStore(options = {}) {
   function getVocabProgress(now = nowFn()) {
     const today = studyDayKey(now)
     const settings = loadSettingsState()
+    const vocabState = loadVocabState()
     const stats = loadVocabStatsState()
     const todayBucket = normalizeDayBucket(stats.days[today])
     const extraNewQuota = stats.extra_new_quota?.day === today ? stats.extra_new_quota.extra : 0
     const dailyNewLimit = settings.daily_new_limit
-    const effectiveNewLimit = Math.min(200, dailyNewLimit + extraNewQuota)
+    const adaptivePlan = resolveTodayAdaptivePlan(vocabState, stats, settings, now)
+    const todayBaseLimit =
+      settings.adaptive_pacing && adaptivePlan ? adaptivePlan.recommended_limit : dailyNewLimit
+    const effectiveNewLimit = Math.min(200, todayBaseLimit + extraNewQuota)
     const remainingNewQuota = Math.max(0, effectiveNewLimit - todayBucket.new_learned)
+    const tomorrowPreview = computeTomorrowPreview(vocabState, stats, settings, adaptivePlan, now)
 
     let streak = 0
     const cursorStart = todayBucket.reviewed > 0 ? today : shiftStudyDay(today, -1)
@@ -523,6 +709,11 @@ export function createStudyStore(options = {}) {
     return {
       today,
       dailyNewLimit,
+      adaptivePacing: settings.adaptive_pacing,
+      dailyBudgetMinutes: settings.daily_budget_minutes,
+      todayBaseLimit,
+      adaptivePlan,
+      tomorrowPreview,
       extraNewQuota,
       effectiveNewLimit,
       fsrsRetention: settings.fsrs_retention,
@@ -848,7 +1039,33 @@ export function createStudyStore(options = {}) {
 
     const bucket = normalizeDayBucket(stats.days[todayKey])
     bucket.reviewed += 1
-    if (wasBrandNew) bucket.new_learned += 1
+    const rawElapsed = Number(opts.elapsedMs)
+    const validElapsedMs =
+      Number.isFinite(rawElapsed) && rawElapsed >= 1000 && rawElapsed <= 120_000
+        ? Math.round(rawElapsed)
+        : 0
+    if (wasBrandNew) {
+      bucket.new_learned += 1
+      if (norm.key === 'again' || norm.key === 'hard') {
+        bucket.new_early_count += 1
+      }
+      if (validElapsedMs > 0) {
+        bucket.new_time_ms += validElapsedMs
+        bucket.new_timed_cards += 1
+      }
+    } else if (prevSrs.state === 'review') {
+      const seenKey = String(entry.id || entry.word || '').toLowerCase()
+      if (seenKey && !bucket.seen_rev_ids.includes(seenKey)) {
+        bucket.seen_rev_ids.push(seenKey)
+        bucket.first_rev_count += 1
+        if (norm.key === 'again') bucket.first_rev_again += 1
+        else if (norm.key === 'hard') bucket.first_rev_hard += 1
+      }
+      if (validElapsedMs > 0) {
+        bucket.rev_time_ms += validElapsedMs
+        bucket.rev_timed_cards += 1
+      }
+    }
     if (norm.key === 'again') bucket.again_count += 1
     else if (norm.key === 'hard') bucket.hard_count += 1
     else if (norm.key === 'good') bucket.good_count += 1
@@ -1372,6 +1589,7 @@ export function createStudyStore(options = {}) {
     undoLastReview,
     boostDailyNewQuota,
     getVocabProgress,
+    getAdaptivePreview,
     getFlashcardQueue,
     queryVocab,
     flagWord,

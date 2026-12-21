@@ -90,36 +90,48 @@ class PublicAnkiClosedLoopTests(unittest.TestCase):
     def test_example_config_is_valid_and_generic(self):
         cfg = json.loads((BASE_DIR / "anki_adaptive.example.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["target_deck"], "ExamVocab::Core")
-        self.assertEqual(cfg["min_new_per_day"], 0)
+        self.assertEqual(cfg["controller_version"], "fsrs-renewal-mpc-v3.1")
+        self.assertEqual(cfg["desired_retention"], 0.85)
         self.assertEqual(cfg["max_new_per_day"], 15)
+        self.assertEqual(cfg["min_cruise_new_per_day"], 4)
+        self.assertEqual(cfg["recovery_floor_new_per_day"], 6)
+        self.assertEqual(cfg["max_daily_increase"], 3)
 
     def test_adaptive_controller_cruise_and_emergency_brake(self):
         cfg = dict(anki_adaptive.DEFAULT_CONFIG)
         smooth = {
             "latest_day": "2026-12-02",
             "active_days_count": 3,
-            "latest_clicks": 35,
-            "latest_minutes": 6.0,
-            "avg_daily_minutes": 6.5,
-            "latest_again_rate": 0.03,
-            "rolling_again_rate": 0.04,
-            "rolling_hard_rate": 0.05,
+            "desired_retention": 0.85,
+            "win_n1": 60,
+            "win_a1": 4,
+            "win_h1": 2,
+            "today_n1": 20,
+            "today_a1": 1,
+            "today_h1": 1,
+            "p_new_early": 0.25,
             "avg_sec_per_review_card": 15.0,
             "avg_sec_per_new_card": 30.0,
             "tomorrow_due_reviews": 8,
             "due_review_only": 8,
+            "overdue_unreviewed": 0,
             "learning_now": 0,
             "red_flagged": 0,
-            "current_limit": 5,
+            "current_limit": 0,
         }
-        dec_smooth = anki_adaptive.compute_adaptive_decision(smooth, cfg)
-        self.assertEqual(dec_smooth["regime"], "smooth_cruise")
-        self.assertEqual(dec_smooth["recommended_limit"], 8)
+        dec_restart = anki_adaptive.compute_adaptive_decision(smooth, cfg)
+        self.assertEqual(dec_restart["regime"], "recovery_floor")
+        self.assertEqual(dec_restart["recommended_limit"], 6)
 
-        spike = dict(smooth, latest_again_rate=0.28, rolling_again_rate=0.20, current_limit=10)
+        dec_ramp = anki_adaptive.compute_adaptive_decision(dict(smooth, current_limit=6), cfg)
+        self.assertEqual(dec_ramp["regime"], "slew_ramp")
+        self.assertEqual(dec_ramp["recommended_limit"], 9)
+
+        spike = dict(smooth, today_n1=25, today_a1=14, today_h1=4, overdue_unreviewed=16, current_limit=10)
         dec_spike = anki_adaptive.compute_adaptive_decision(spike, cfg)
         self.assertEqual(dec_spike["regime"], "emergency_brake")
         self.assertEqual(dec_spike["recommended_limit"], 0)
+        self.assertTrue(dec_spike["overload_brake"])
 
     def test_studio_patch_preserves_unflagged_hooks_and_refuses_full_upload(self):
         col = _FakeCol()

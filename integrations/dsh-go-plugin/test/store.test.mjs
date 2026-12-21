@@ -339,3 +339,82 @@ test('daily new quota, rollover, boost, 7-day trend, streak, undo, and style sam
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('adaptive MPC v3.1 offline pacing brakes on overload, restarts safely to 6, and undoes first-rev stats', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-mpc-'))
+  try {
+    let clock = new Date('2026-12-18T10:00:00Z')
+    const store = createStudyStore({ rootDir: dir, now: () => clock })
+    assert.equal(store.getSettings().adaptive_pacing, true)
+    assert.equal(store.getSettings().daily_budget_minutes, 15)
+
+    // Seed 20 overdue review words + 10 brand new words to trigger emergency brake (overdue >= 15).
+    const entries = []
+    for (let i = 0; i < 10; i += 1) {
+      entries.push({ word: `new${i}`, meaning: `新词${i}` })
+    }
+    store.importWordPack('cet', entries)
+    for (let i = 0; i < 20; i += 1) {
+      store.upsertWord({ word: `rev${i}`, meaning: `旧词${i}` })
+    }
+    const vocabState = JSON.parse(readFileSync(store.paths.vocab, 'utf8'))
+    const pastDue = clock.getTime() - 2 * 86_400_000
+    for (const w of vocabState.words) {
+      if (w.word.startsWith('rev')) {
+        w.srs = {
+          state: 'review',
+          stability: 4,
+          difficulty: 5,
+          reps: 2,
+          lapses: 0,
+          due_at: pastDue,
+          last_review_at: pastDue - 4 * 86_400_000,
+        }
+        w.next_review_at = pastDue
+        w.last_reviewed_at = new Date(pastDue - 4 * 86_400_000).toISOString()
+        w.mastery = 2
+      }
+    }
+    writeFileSync(store.paths.vocab, JSON.stringify(vocabState, null, 2))
+
+    // Day 1: 20 overdue cards -> adaptive brakes new cards to 0 (emergency_brake).
+    const pDay1 = store.getVocabProgress()
+    assert.equal(pDay1.adaptivePlan.regime, 'emergency_brake')
+    assert.equal(pDay1.todayBaseLimit, 0)
+    assert.equal(pDay1.effectiveNewLimit, 0)
+    assert.equal(store.getFlashcardQueue().dueNewCount, 0)
+
+    // Review one review word with elapsedMs and verify undo restores first_rev_count cleanly.
+    store.reviewWord('rev0', 'again', { elapsedMs: 14_000 })
+    const statsAfter = JSON.parse(readFileSync(store.paths.vocabStats, 'utf8'))
+    assert.equal(statsAfter.days['2026-12-18'].first_rev_count, 1)
+    assert.equal(statsAfter.days['2026-12-18'].first_rev_again, 1)
+    assert.equal(statsAfter.days['2026-12-18'].rev_timed_cards, 1)
+    store.undoLastReview()
+    const statsUndone = JSON.parse(readFileSync(store.paths.vocabStats, 'utf8'))
+    assert.equal(statsUndone.days['2026-12-18'].first_rev_count, 0)
+    assert.equal(statsUndone.days['2026-12-18'].first_rev_again, 0)
+    assert.equal(statsUndone.days['2026-12-18'].rev_timed_cards, 0)
+
+    // Clear all overdue cards smoothly (good) so tomorrow queue becomes light.
+    for (let i = 0; i < 20; i += 1) {
+      store.reviewWord(`rev${i}`, 'good', { elapsedMs: 9_000 })
+    }
+    // Advance to next study day -> previous day plan was 0, queue is now light -> safe restart to 6!
+    clock = new Date('2026-12-19T10:00:00Z')
+    const pDay2 = store.getVocabProgress()
+    assert.equal(pDay2.adaptivePlan.previous_limit, 0)
+    assert.equal(pDay2.adaptivePlan.recommended_limit, 6)
+    assert.equal(pDay2.adaptivePlan.regime, 'recovery_floor')
+    assert.equal(pDay2.todayBaseLimit, 6)
+    assert.ok(pDay2.tomorrowPreview !== null)
+
+    // Turning off adaptive pacing restores fixed daily_new_limit immediately.
+    store.updateSettings({ adaptive_pacing: false, daily_new_limit: 15 })
+    const pFixed = store.getVocabProgress()
+    assert.equal(pFixed.adaptivePacing, false)
+    assert.equal(pFixed.todayBaseLimit, 15)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

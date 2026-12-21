@@ -1,7 +1,7 @@
 /**
  * Zero-dependency read-only AnkiDroid backup (.colpkg / .tsv / .csv) parser
- * and adaptive new-card limit controller ported faithfully from
- * integrations/ankiweb-sync/sync_anki_vocab.py and anki_adaptive.py.
+ * wired to the balanced FSRS Renewal MPC v3.1 controller (lib/adaptive.mjs),
+ * staying in exact numeric parity with integrations/ankiweb-sync/anki_adaptive.py.
  *
  * Privacy invariants:
  * - Only reads field 0 (Word) and field 1 (Core Exam Meaning).
@@ -14,6 +14,20 @@ import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as zlib from 'node:zlib'
+import {
+  clampRetention,
+  computeAdaptiveDecision,
+  DEFAULT_ADAPTIVE_CONFIG,
+  estimateEffectiveStrain,
+  FSRS_FACTOR,
+  fsrsRetrievability,
+  impliedStabilityFromInterval,
+  PASS_GROWTH,
+  roundDecimal,
+  roundHalfEven,
+} from './adaptive.mjs'
+
+export { computeAdaptiveDecision, DEFAULT_ADAPTIVE_CONFIG, roundHalfEven }
 
 const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'ascii')
 const ZIP_EOCD_SIG = 0x06054b50
@@ -45,25 +59,6 @@ export const DEFAULT_ANKI_SCAN_CONFIG = Object.freeze({
     '/storage/emulated/0/Documents',
   ]),
   extensions: Object.freeze(['.colpkg', '.apkg', '.anki2']),
-})
-
-export const DEFAULT_ADAPTIVE_CONFIG = Object.freeze({
-  target_deck: '',
-  target_minutes_per_day: 10.0,
-  min_new_per_day: 0,
-  max_new_per_day: 15,
-  max_daily_step: 3,
-  rolling_active_days: 3,
-  default_sec_per_review_card: 20.0,
-  default_sec_per_new_card: 40.0,
-  emergency_again_rate: 0.25,
-  emergency_eff_again_rate: 0.22,
-  emergency_due_reviews: 35,
-  heavy_eff_again_rate: 0.16,
-  moderate_eff_again_rate: 0.10,
-  smooth_eff_again_rate: 0.06,
-  red_flag_cap_threshold: 5,
-  red_flag_cap_new_per_day: 5,
 })
 
 const HTML_ENTITIES = {
@@ -103,21 +98,6 @@ export function extractWordAndDef(flds) {
   const match = meaningRaw.match(CORE_DEF_RE)
   const shortDef = match ? stripHtml(match[1]) : stripHtml(meaningRaw).slice(0, 60)
   return { word, shortDef }
-}
-
-/** Banker's rounding (round half to even) to match Python round(). */
-export function roundHalfEven(value) {
-  const floor = Math.floor(value)
-  const diff = value - floor
-  if (diff === 0.5) {
-    return floor % 2 === 0 ? floor : floor + 1
-  }
-  return Math.round(value)
-}
-
-function roundDecimal(value, digits = 1) {
-  const factor = 10 ** digits
-  return roundHalfEven(value * factor) / factor
 }
 
 function pad2(n) {
@@ -429,143 +409,51 @@ function estimateTodayDayIndex(db, latestDay, tzOffsetMinutes) {
   }
 }
 
-/** Pure deterministic adaptive-new-limit-v1 control law (parity with anki_adaptive.py). */
-export function computeAdaptiveDecision(telemetry, rawConfig = {}) {
-  const cfg = { ...DEFAULT_ADAPTIVE_CONFIG, ...rawConfig }
-  const minNew = Math.max(0, Math.floor(Number(cfg.min_new_per_day ?? 0)))
-  const maxNew = Math.max(minNew, Math.floor(Number(cfg.max_new_per_day ?? 15)))
-  const maxStep = Math.max(1, Math.floor(Number(cfg.max_daily_step ?? 3)))
-  const targetMin = Math.max(3.0, Number(cfg.target_minutes_per_day ?? 10.0))
-
-  const latestAgain = Number(telemetry.latest_again_rate)
-  const rollingAgain = Number(telemetry.rolling_again_rate)
-  const effAgain = 0.5 * latestAgain + 0.5 * rollingAgain
-  const dueTomorrow = Math.floor(Number(telemetry.tomorrow_due_reviews))
-  const secRev = Number(telemetry.avg_sec_per_review_card)
-  const secNew = Number(telemetry.avg_sec_per_new_card)
-  const latestMin = Number(telemetry.latest_minutes)
-  const redFlagged = Math.floor(Number(telemetry.red_flagged))
-  const currentLimit =
-    telemetry.current_limit === null || telemetry.current_limit === undefined
-      ? null
-      : Math.floor(Number(telemetry.current_limit))
-
-  const estReviewSec = dueTomorrow * secRev
-  const freeSec = Math.max(0, targetMin * 60.0 - estReviewSec)
-  const timeBudgetNew = freeSec / Math.max(1.0, secNew)
-
-  const emergencyAgain = Number(cfg.emergency_again_rate)
-  const emergencyEff = Number(cfg.emergency_eff_again_rate)
-  const emergencyDue = Math.floor(Number(cfg.emergency_due_reviews))
-  const heavyEff = Number(cfg.heavy_eff_again_rate)
-  const moderateEff = Number(cfg.moderate_eff_again_rate)
-  const smoothEff = Number(cfg.smooth_eff_again_rate)
-
-  const isEmergency =
-    latestAgain >= emergencyAgain || effAgain >= emergencyEff || dueTomorrow >= emergencyDue
-
-  let gamma
-  let regime
-  if (isEmergency) {
-    gamma = 0.0
-    regime = 'emergency_brake'
-  } else if (effAgain >= heavyEff) {
-    gamma = 0.45
-    regime = 'heavy_load'
-  } else if (effAgain >= moderateEff) {
-    gamma = 0.75
-    regime = 'moderate_load'
-  } else if (effAgain < smoothEff && latestMin <= targetMin * 0.9) {
-    gamma = 1.1
-    regime = 'smooth_cruise'
-  } else {
-    gamma = 1.0
-    regime = 'normal'
+function parseFsrsStability(rawData) {
+  if (!rawData) return null
+  try {
+    const parsed = typeof rawData === 'string' || Buffer.isBuffer(rawData) ? JSON.parse(String(rawData)) : rawData
+    if (parsed && typeof parsed === 'object' && parsed.s !== undefined && parsed.s !== null) {
+      const val = Number(parsed.s)
+      if (Number.isFinite(val) && val > 0.0) return val
+    }
+  } catch {
+    return null
   }
-
-  const rawTarget = roundHalfEven(timeBudgetNew * gamma)
-  let bounded = Math.max(minNew, Math.min(maxNew, rawTarget))
-
-  const redFlagThreshold = Math.floor(Number(cfg.red_flag_cap_threshold))
-  const redFlagCap = Math.floor(Number(cfg.red_flag_cap_new_per_day))
-  let redFlagCapped = false
-  if (redFlagged >= redFlagThreshold && bounded > redFlagCap) {
-    bounded = Math.max(minNew, redFlagCap)
-    redFlagCapped = true
-  }
-
-  let recommended
-  if (isEmergency) {
-    recommended = minNew
-  } else if (currentLimit !== null) {
-    recommended = Math.max(currentLimit - maxStep, Math.min(currentLimit + maxStep, bounded))
-    recommended = Math.max(minNew, Math.min(maxNew, recommended))
-  } else {
-    recommended = bounded
-  }
-
-  const reason = buildPlainLimitReason({
-    regime,
-    effAgain,
-    dueTomorrow,
-    redFlagCapped,
-    redFlagged,
-    recommended,
-    targetMin,
-  })
-
-  return {
-    controller_version: 'adaptive-new-limit-v1',
-    target_deck: String(cfg.target_deck || ''),
-    previous_limit: currentLimit,
-    recommended_limit: recommended,
-    raw_target: rawTarget,
-    bounded_target: bounded,
-    regime,
-    gamma,
-    eff_again_rate: roundDecimal(effAgain, 4),
-    est_review_minutes: roundDecimal(estReviewSec / 60.0, 1),
-    free_minutes: roundDecimal(freeSec / 60.0, 1),
-    red_flag_capped: redFlagCapped,
-    overload_brake: isEmergency,
-    reason,
-    telemetry,
-  }
+  return null
 }
 
-function buildPlainLimitReason({
-  regime,
-  effAgain,
-  dueTomorrow,
-  redFlagCapped,
-  redFlagged,
-  recommended,
-  targetMin,
-}) {
-  const pct = roundDecimal(effAgain * 100, 1)
-  if (regime === 'emergency_brake') {
-    return `最近重来率 ${pct}% 或明天待复习 ${dueTomorrow} 张偏高，明天先停加新词（设为 0），专心消化旧词`
+function readDesiredRetentionFromDb(db, targetDid, fallback) {
+  try {
+    const row = db.prepare('SELECT decks, dconf FROM col LIMIT 1').get()
+    if (!row || !row.dconf) return fallback
+    const dconf = JSON.parse(String(row.dconf))
+    let confId = '1'
+    if (targetDid !== null && row.decks) {
+      const decks = JSON.parse(String(row.decks))
+      const deckObj = decks?.[String(targetDid)]
+      if (deckObj?.conf !== undefined) confId = String(deckObj.conf)
+    }
+    const rawDr = dconf?.[confId]?.desiredRetention
+    if (typeof rawDr === 'number' && Number.isFinite(rawDr) && rawDr >= 0.70 && rawDr <= 0.99) {
+      return rawDr
+    }
+  } catch {
+    // Minimal mock schemas or modern protobuf deck_config fall back to configured desired_retention.
   }
-  const base =
-    regime === 'heavy_load'
-      ? `近期重来率 ${pct}% 偏高，自动收紧新词`
-      : regime === 'moderate_load'
-        ? `近期重来率 ${pct}% 稍高，稳一点少加些新词`
-        : regime === 'smooth_cruise'
-          ? `近期记忆稳（重来率 ${pct}%），按 ${targetMin} 分钟预算可适度多学`
-          : `节奏正常（重来率 ${pct}%，明天待复习 ${dueTomorrow} 张）`
-  if (redFlagCapped) {
-    return `${base}；因为还有 ${redFlagged} 个红旗词待改助记，暂时封顶 ${recommended} 个`
-  }
-  return base
+  return fallback
 }
 
-/** Run read-only SQLite analysis on a temporary collection SQLite path. */
+/** Run read-only SQLite analysis on a temporary collection SQLite path (MPC v3.1). */
 function analyzeAnkiSqlitePath(sqlitePath, options = {}) {
   const cfg = { ...DEFAULT_ADAPTIVE_CONFIG, ...(options.config || {}) }
   const tzOffsetMinutes = options.tzOffsetMinutes ?? 480
   const latestDay = options.latestDay || studyDayForEpochMs(Date.now(), tzOffsetMinutes)
   const rollingDays = Math.max(1, Math.floor(Number(cfg.rolling_active_days || 3)))
+  const horizon = Math.max(2, Math.floor(Number(cfg.mpc_horizon_days || 7)))
+  const priorN0 = Math.max(1.0, Number(cfg.prior_strength ?? 10))
+  const hardW = Math.max(0.0, Math.min(1.0, Number(cfg.hard_strain_weight ?? 0.15)))
+  const wToday = Math.max(0.0, Math.min(1.0, Number(cfg.today_ewma_weight ?? 0.65)))
   const [lookbackStartMs] = studyDayBoundsMs(addDays(latestDay, -14), tzOffsetMinutes)
   const [, endMs] = studyDayBoundsMs(latestDay, tzOffsetMinutes)
   const [dayStartMs, dayEndMs] = studyDayBoundsMs(latestDay, tzOffsetMinutes)
@@ -573,14 +461,32 @@ function analyzeAnkiSqlitePath(sqlitePath, options = {}) {
   let db
   try {
     db = new DatabaseSync(sqlitePath, { readOnly: true })
+    const cardCols = new Set(
+      db
+        .prepare('PRAGMA table_info(cards)')
+        .all()
+        .map((r) => String(r.name || '').toLowerCase()),
+    )
+    const hasDid = cardCols.has('did')
+    const hasIvl = cardCols.has('ivl')
+    const hasData = cardCols.has('data')
+
     const targetDid = resolveTargetDeckId(db, cfg.target_deck)
+    const rawR =
+      options.desiredRetention !== undefined && options.desiredRetention !== null
+        ? options.desiredRetention
+        : readDesiredRetentionFromDb(db, targetDid, cfg.desired_retention ?? 0.85)
+    const rStar = clampRetention(Number(rawR))
+    const pStar = 1.0 - rStar
+
     const todayDayIndex =
       options.todayDayIndex !== undefined
         ? options.todayDayIndex
         : estimateTodayDayIndex(db, latestDay, tzOffsetMinutes)
+    const activeDayIndex = todayDayIndex
 
     const revRows =
-      targetDid !== null
+      targetDid !== null && hasDid
         ? db
             .prepare(
               `SELECT r.id, r.cid, r.ease, r.time, r.type
@@ -598,20 +504,61 @@ function analyzeAnkiSqlitePath(sqlitePath, options = {}) {
             .all(lookbackStartMs, endMs)
 
     let dueTomorrow = 0
+    let overdueUnreviewed = 0
     let learningNow = 0
     let redFlagged = 0
+    let newRemaining = 0
+    const bucketMap = new Map()
+
+    const ivlExpr = hasIvl ? 'ivl' : '0 AS ivl'
+    const dataExpr = hasData ? 'data' : 'NULL AS data'
     const cardRows =
-      targetDid !== null
-        ? db.prepare('SELECT queue, due, flags FROM cards WHERE did = ?').all(targetDid)
-        : db.prepare('SELECT queue, due, flags FROM cards').all()
+      targetDid !== null && hasDid
+        ? db.prepare(`SELECT queue, due, flags, ${ivlExpr}, ${dataExpr} FROM cards WHERE did = ?`).all(targetDid)
+        : db.prepare(`SELECT queue, due, flags, ${ivlExpr}, ${dataExpr} FROM cards`).all()
+
     for (const row of cardRows) {
       const q = Number(row.queue)
       if ((Number(row.flags) & 7) === 1) redFlagged += 1
-      if (q === 1 || q === 3) {
+      if (q === 0) {
+        newRemaining += 1
+      } else if (q === 1 || q === 3) {
         learningNow += 1
+        const sVal = parseFsrsStability(row.data)
+        const sEff = Math.max(0.5, sVal !== null ? sVal : 0.5)
+        const rBase = roundDecimal(fsrsRetrievability(1.0, sEff), 4)
+        const key = `0|3|${rBase}`
+        bucketMap.set(key, (bucketMap.get(key) || 0) + 1)
       } else if (q === 2) {
-        if (todayDayIndex === null || Number(row.due) <= todayDayIndex + 1) {
+        const dueInt = Number(row.due)
+        if (activeDayIndex !== null && dueInt <= activeDayIndex) {
+          overdueUnreviewed += 1
+        }
+        if (activeDayIndex === null || dueInt <= activeDayIndex + 1) {
           dueTomorrow += 1
+        }
+        let k = 0
+        let overdueDays = 0
+        if (activeDayIndex !== null) {
+          const dueRel = dueInt - activeDayIndex
+          k = dueRel <= 1 ? 0 : dueRel - 1
+          overdueDays = Math.max(0, 1 - dueRel)
+        }
+        if (k < horizon) {
+          const sVal = parseFsrsStability(row.data)
+          let ivlEff
+          if (hasIvl && row.ivl !== null && row.ivl !== undefined && Number(row.ivl) > 0) {
+            ivlEff = Number(row.ivl)
+          } else if (sVal !== null) {
+            ivlEff = Math.max(1.0, sVal)
+          } else {
+            ivlEff = 2.0
+          }
+          const sEff = sVal !== null ? Math.max(0.25, sVal) : impliedStabilityFromInterval(ivlEff, rStar)
+          const rBase = roundDecimal(fsrsRetrievability(ivlEff + overdueDays, sEff), 4)
+          const nxt = Math.max(2, roundHalfEven(ivlEff * PASS_GROWTH))
+          const key = `${k}|${nxt}|${rBase}`
+          bucketMap.set(key, (bucketMap.get(key) || 0) + 1)
         }
       }
     }
@@ -631,80 +578,163 @@ function analyzeAnkiSqlitePath(sqlitePath, options = {}) {
           revCids: new Set(),
           newTimeMs: 0,
           newCids: new Set(),
+          earlyNewCids: new Set(),
+          seenFirstRevCids: new Set(),
+          firstRevLapses: 0,
+          firstRevHards: 0,
         }
         byDay.set(d, bucket)
       }
       const tMs = Math.max(0, Number(row.time) || 0)
-      bucket.clicks += 1
+      const cidInt = Number(row.cid)
       const ease = Number(row.ease)
+      const rtype = Number(row.type)
+      bucket.clicks += 1
       if (ease === 1) bucket.again += 1
       else if (ease === 2) bucket.hard += 1
       bucket.timeMs += tMs
-      if (Number(row.type) === 0) {
+      if (rtype === 0) {
         bucket.newTimeMs += tMs
-        bucket.newCids.add(Number(row.cid))
+        bucket.newCids.add(cidInt)
+        if (ease === 1 || ease === 2) bucket.earlyNewCids.add(cidInt)
       } else {
         bucket.revTimeMs += tMs
-        bucket.revCids.add(Number(row.cid))
+        bucket.revCids.add(cidInt)
+        if (rtype === 1 && !bucket.seenFirstRevCids.has(cidInt)) {
+          bucket.seenFirstRevCids.add(cidInt)
+          if (ease === 1) bucket.firstRevLapses += 1
+          else if (ease === 2) bucket.firstRevHards += 1
+        }
       }
     }
 
     const activeDays = Array.from(byDay.keys()).sort().slice(-rollingDays)
-    const latestBucket =
-      byDay.get(latestDay) || (activeDays.length ? byDay.get(activeDays[activeDays.length - 1]) : null)
+    const latestBucket = byDay.get(latestDay) || null
 
     let totalClicks = 0
     let totalAgain = 0
     let totalHard = 0
-    let totalRevTime = 0
-    let totalRevCards = 0
-    let totalNewTime = 0
-    let totalNewCards = 0
+    let winRevTimeS = 0
+    let winRevCards = 0
+    let winNewTimeS = 0
+    let winNewCards = 0
+    let winEarlyNew = 0
+    let winN1 = 0
+    let winA1 = 0
+    let winH1 = 0
     let sumTimeMs = 0
     for (const d of activeDays) {
       const b = byDay.get(d)
       totalClicks += b.clicks
       totalAgain += b.again
       totalHard += b.hard
-      totalRevTime += b.revTimeMs
-      totalRevCards += b.revCids.size
-      totalNewTime += b.newTimeMs
-      totalNewCards += b.newCids.size
+      winRevTimeS += b.revTimeMs / 1000.0
+      winRevCards += b.revCids.size
+      winNewTimeS += b.newTimeMs / 1000.0
+      winNewCards += b.newCids.size
+      winEarlyNew += b.earlyNewCids.size
+      winN1 += b.seenFirstRevCids.size
+      winA1 += b.firstRevLapses
+      winH1 += b.firstRevHards
       sumTimeMs += b.timeMs
     }
 
-    const avgSecPerReview =
-      totalRevCards >= 5
-        ? Math.max(8.0, Math.min(45.0, totalRevTime / 1000.0 / totalRevCards))
-        : Number(cfg.default_sec_per_review_card)
-    const avgSecPerNew =
-      totalNewCards >= 3
-        ? Math.max(15.0, Math.min(90.0, totalNewTime / 1000.0 / totalNewCards))
-        : Number(cfg.default_sec_per_new_card)
+    const defaultRevS = Number(cfg.default_sec_per_review_card ?? 16.0)
+    const defaultNewS = Number(cfg.default_sec_per_new_card ?? 36.0)
+
+    const tauRevWin = (winRevTimeS + 5.0 * defaultRevS) / (winRevCards + 5.0)
+    let tauRev = tauRevWin
+    if (latestBucket && latestBucket.revCids.size > 0) {
+      const latRevCards = latestBucket.revCids.size
+      const latRevS = latestBucket.revTimeMs / 1000.0
+      const tauRevLat = (latRevS + 5.0 * defaultRevS) / (latRevCards + 5.0)
+      tauRev = tauRevLat > tauRevWin ? 0.65 * tauRevLat + 0.35 * tauRevWin : tauRevWin
+    }
+    tauRev = Math.max(6.0, Math.min(60.0, tauRev))
+
+    const tauNewWin = (winNewTimeS + 3.0 * defaultNewS) / (winNewCards + 3.0)
+    let tauNew = tauNewWin
+    if (latestBucket && latestBucket.newCids.size > 0) {
+      const latNewCards = latestBucket.newCids.size
+      const latNewS = latestBucket.newTimeMs / 1000.0
+      const tauNewLat = (latNewS + 3.0 * defaultNewS) / (latNewCards + 3.0)
+      tauNew = tauNewLat > tauNewWin ? 0.65 * tauNewLat + 0.35 * tauNewWin : tauNewWin
+    }
+    tauNew = Math.max(12.0, Math.min(120.0, tauNew))
+
+    const pNewWin = (winEarlyNew + 4.0 * 0.35) / (winNewCards + 4.0)
+    let pNewEarly = pNewWin
+    if (latestBucket && latestBucket.newCids.size > 0) {
+      const pNewLat = (latestBucket.earlyNewCids.size + 4.0 * 0.35) / (latestBucket.newCids.size + 4.0)
+      pNewEarly = Math.max(pNewLat, pNewWin)
+    }
+    pNewEarly = Math.max(0.05, Math.min(0.95, pNewEarly))
 
     const rollingAgainRate = totalClicks > 0 ? totalAgain / totalClicks : 0.0
     const rollingHardRate = totalClicks > 0 ? totalHard / totalClicks : 0.0
-    const latestAgainRate = latestBucket && latestBucket.clicks > 0 ? latestBucket.again / latestBucket.clicks : rollingAgainRate
-    const latestMinutes = latestBucket ? roundDecimal(latestBucket.timeMs / 60_000.0, 1) : 0.0
+    const rollingFirstRevLapse = winN1 > 0 ? winA1 / winN1 : pStar
+
+    const todayN1 = latestBucket ? latestBucket.seenFirstRevCids.size : 0
+    const todayA1 = latestBucket ? latestBucket.firstRevLapses : 0
+    const todayH1 = latestBucket ? latestBucket.firstRevHards : 0
     const latestClicks = latestBucket ? latestBucket.clicks : 0
+    const latestMinutes = latestBucket ? roundDecimal(latestBucket.timeMs / 60_000.0, 1) : 0.0
+    const latestAgainRate = latestBucket && latestClicks > 0 ? latestBucket.again / latestClicks : rollingAgainRate
+    const latestFirstRevLapse = todayN1 > 0 ? todayA1 / todayN1 : rollingFirstRevLapse
+
+    const { p_win, p_today, p_eff } = estimateEffectiveStrain({
+      win_n1: winN1,
+      win_a1: winA1,
+      win_h1: winH1,
+      today_n1: todayN1,
+      today_a1: todayA1,
+      today_h1: todayH1,
+      p_star: pStar,
+      prior_n0: priorN0,
+      hard_w: hardW,
+      w_today: wToday,
+    })
+
     const avgDailyMinutes = activeDays.length ? roundDecimal(sumTimeMs / (60_000.0 * activeDays.length), 1) : 0.0
+    const horizonBuckets = Array.from(bucketMap.entries())
+      .map(([key, count]) => {
+        const [dStr, nStr, rStr] = key.split('|')
+        return { day: Number(dStr), next_pass_ivl: Number(nStr), r_base: Number(rStr), count }
+      })
+      .sort((a, b) => a.day - b.day || a.next_pass_ivl - b.next_pass_ivl || a.r_base - b.r_base)
 
     const telemetry = {
       latest_day: latestDay,
       active_days_count: activeDays.length,
+      desired_retention: roundDecimal(rStar, 4),
       latest_clicks: latestClicks,
       latest_minutes: latestMinutes,
       avg_daily_minutes: avgDailyMinutes,
       latest_again_rate: roundDecimal(latestAgainRate, 4),
       rolling_again_rate: roundDecimal(rollingAgainRate, 4),
+      latest_first_rev_lapse_rate: roundDecimal(latestFirstRevLapse, 4),
+      rolling_first_rev_lapse_rate: roundDecimal(rollingFirstRevLapse, 4),
       rolling_hard_rate: roundDecimal(rollingHardRate, 4),
-      avg_sec_per_review_card: roundDecimal(avgSecPerReview, 1),
-      avg_sec_per_new_card: roundDecimal(avgSecPerNew, 1),
+      latest_effective_strain: roundDecimal(p_today, 4),
+      rolling_effective_strain: roundDecimal(p_win, 4),
+      effective_strain_rate: roundDecimal(p_eff, 4),
+      win_n1: winN1,
+      win_a1: winA1,
+      win_h1: winH1,
+      today_n1: todayN1,
+      today_a1: todayA1,
+      today_h1: todayH1,
+      p_new_early: roundDecimal(pNewEarly, 4),
+      avg_sec_per_review_card: roundDecimal(tauRev, 1),
+      avg_sec_per_new_card: roundDecimal(tauNew, 1),
       tomorrow_due_reviews: dueTomorrow + learningNow,
       due_review_only: dueTomorrow,
+      overdue_unreviewed: overdueUnreviewed,
       learning_now: learningNow,
+      new_remaining: newRemaining,
       red_flagged: redFlagged,
       current_limit: options.currentLimit ?? null,
+      horizon_buckets: horizonBuckets,
     }
 
     const decision = computeAdaptiveDecision(telemetry, cfg)
@@ -810,7 +840,7 @@ function analyzeAnkiSqlitePath(sqlitePath, options = {}) {
       .get(dayStartMs, dayEndMs)
 
     const summaryLines = [
-      `Anki 备份导入（${latestDay}）：近 ${telemetry.active_days_count} 个活跃日混合重来率 ${roundDecimal(decision.eff_again_rate * 100, 1)}%，明天待复习 ${telemetry.tomorrow_due_reviews} 张，建议新词上限 ${decision.recommended_limit} 个。`,
+      `Anki 备份导入（${latestDay}）：近 ${telemetry.active_days_count} 个活跃日有效失稳率 ${roundDecimal(decision.effective_strain_rate * 100, 1)}%（κ=${decision.kappa}，阻尼α=${decision.damping_alpha}），明天待复习 ${telemetry.tomorrow_due_reviews} 张，7日预期峰 ${decision.peak_expected_reviews} 张，建议新词上限 ${decision.recommended_limit} 个。`,
     ]
     if (Number(dayRow?.clicks || 0) > 0) {
       summaryLines.push(

@@ -301,13 +301,13 @@ test('reviewer consolidates memory, distills mistake, and rewrites single/batch 
   }
 })
 
-test('plugin 0.3.0 supports FSRS flashcards, 2,000-word packs, opt-in background tasks, per-chat toggle, search/paging, and TSV export', async () => {
+test('plugin 0.4.0 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, opt-in background tasks, per-chat toggle, search/paging, and TSV export', async () => {
   ensureToolsStub()
   const mod = await import(pathToFileURL(join(PLUGIN_ROOT, 'lib/index.mjs')).href)
   assert.equal(mod.inject.includes('dshGo'), false)
 
   const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.3.0')
+  assert.equal(pkg.version, '0.4.0')
   assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
   assert.equal(pkg.dshGo.contributes['session.actions'][0].id, 'toggle-study-mode')
 
@@ -509,12 +509,47 @@ test('plugin 0.3.0 supports FSRS flashcards, 2,000-word packs, opt-in background
     assert.equal(stylePinned[0].type, 'refresh')
     assert.equal(store.getStyleSamples(4).length >= 1, true)
 
-    // Save local FSRS pacing settings
+    // Save local FSRS pacing settings (adaptive MPC v3.1 + budget chips + toggle off to fixed mode)
+    const mpcSaved = panels.get('anki-vocab').actions['save-fsrs-settings'](
+      { sessionId: 's1' },
+      {
+        locale: 'zh-CN',
+        value: {
+          values: {
+            'data.fsrsForm.adaptivePacing': true,
+            'data.fsrsForm.dailyBudgetMinutes': '20',
+            'data.fsrsForm.dailyNewLimit': '15',
+            'data.fsrsForm.fsrsRetention': '0.85',
+          },
+        },
+      },
+    )
+    assert.equal(mpcSaved[0].type, 'refresh')
+    assert.equal(store.getSettings().adaptive_pacing, true)
+    assert.equal(store.getSettings().daily_budget_minutes, 20)
+    assert.equal(store.getSettings().daily_new_limit, 15)
+    assert.equal(store.getSettings().fsrs_retention, 0.85)
+    const mpcData = vocabPanelData(store, 'zh-CN', { revealed: false })
+    assert.equal(mpcData.fsrsForm.adaptivePacing, true)
+    assert.equal(mpcData.fsrsForm.dailyBudgetMinutes, '20')
+    assert.match(mpcData.adaptiveStatusLine, /阻尼 α=/)
+    assert.match(mpcData.tomorrowPreviewLine, /明日预告/)
+
     const fsrsSaved = panels.get('anki-vocab').actions['save-fsrs-settings'](
       { sessionId: 's1' },
-      { locale: 'zh-CN', value: { values: { 'data.fsrsForm.dailyNewLimit': '10', 'data.fsrsForm.fsrsRetention': '0.95' } } },
+      {
+        locale: 'zh-CN',
+        value: {
+          values: {
+            'data.fsrsForm.adaptivePacing': false,
+            'data.fsrsForm.dailyNewLimit': '10',
+            'data.fsrsForm.fsrsRetention': '0.95',
+          },
+        },
+      },
     )
     assert.equal(fsrsSaved[0].type, 'refresh')
+    assert.equal(store.getSettings().adaptive_pacing, false)
     assert.equal(store.getSettings().daily_new_limit, 10)
     assert.equal(store.getSettings().fsrs_retention, 0.95)
 

@@ -104,7 +104,12 @@ function applyAnkiAnalysisToStore(store, analysis, sourceLabel) {
       recommended_new_limit: analysis.decision.recommended_limit,
       reason: analysis.decision.reason,
       overload_brake: analysis.decision.overload_brake,
-      again_rate_3d: analysis.decision.eff_again_rate,
+      regime: analysis.decision.regime,
+      damping_alpha: analysis.decision.damping_alpha,
+      effective_strain_rate: analysis.decision.effective_strain_rate,
+      kappa: analysis.decision.kappa,
+      peak_expected_reviews: analysis.decision.peak_expected_reviews,
+      again_rate_3d: analysis.decision.effective_strain_rate,
       due_tomorrow: analysis.decision.telemetry.tomorrow_due_reviews,
       stubborn_count: analysis.stubborn_words.length,
       flagged_count: analysis.flagged_words.length,
@@ -128,10 +133,15 @@ function handleSlashCommand(store, rawInput, invocation) {
   if (!input || input === 'status') {
     const s = store.getStats()
     const st = store.getSettings()
+    const prog = store.getVocabProgress()
     const modeText = store.isStudySession(sessionId) ? '开启' : '本对话已暂停'
+    const pacingLine = st.adaptive_pacing
+      ? `- 防雪崩控量：开启（今日新词上限 ${prog.todayBaseLimit} / 预算 ${st.daily_budget_minutes} 分 / 档位 ${prog.adaptivePlan?.regime || 'time_bound'}）`
+      : `- 防雪崩控量：关闭（固定每日 ${st.daily_new_limit} 新词）`
     return [
       `学习搭子当前状态（学习模式：${modeText}）：`,
       `- 词本：${s.vocabCount} 词（标红旗 ${s.flaggedWords} 词）`,
+      pacingLine,
       `- 待改错因：${s.activeMistakes} 条（已改掉 ${s.resolvedMistakes} 条）`,
       `- 学习记录：${s.records} 条（待整理 ${s.pendingReview} 条）`,
       `- 后台自动归档：${st.auto_archive ? '开' : '关'} ｜ 自动整理画像：${st.auto_consolidate ? '开' : '关'}`,
@@ -179,10 +189,24 @@ export function apply(ctx, options = {}) {
         ? false
         : store.getSettings().auto_consolidate
   const promptBudget = Number(options.promptBudgetChars) || DEFAULT_PROMPT_BUDGET
-  const ankiMinutes = Number(options.ankiTargetMinutes) || 10
+  const ankiMinutes = Number(options.ankiTargetMinutes) || 0
   const ankiDeck = typeof options.ankiTargetDeck === 'string' ? options.ankiTargetDeck : ''
   const ankiScanConfig = options.ankiScanConfig || undefined
   const tsvExportDirs = options.tsvExportDirs || undefined
+
+  const buildAnkiAdaptiveConfig = () => {
+    const settings = store.getSettings()
+    const cap = Math.max(0, settings.daily_new_limit)
+    const budget = ankiMinutes || settings.daily_budget_minutes || 15
+    return {
+      daily_budget_minutes: budget,
+      desired_retention: settings.fsrs_retention,
+      max_new_per_day: cap,
+      min_cruise_new_per_day: Math.min(4, cap),
+      recovery_floor_new_per_day: Math.min(6, cap),
+      target_deck: ankiDeck,
+    }
+  }
 
   const vocabUiStates = new Map()
   const getVocabUi = (scope) => {
@@ -192,6 +216,7 @@ export function apply(ctx, options = {}) {
       state = {
         currentWord: '',
         revealed: false,
+        cardShownAtMs: Date.now(),
         selectedPack: 'cet',
         selectedBatch: '30',
         searchQuery: '',
@@ -218,7 +243,7 @@ export function apply(ctx, options = {}) {
       return { changed: false, stat: st }
     }
     const snap = readAnkiFileSnapshot(filePath, {
-      config: { target_minutes_per_day: ankiMinutes, target_deck: ankiDeck },
+      config: buildAnkiAdaptiveConfig(),
     })
     applyAnkiAnalysisToStore(store, snap.analysis, label || snap.stat.name)
     store.setAnkiSource({
@@ -564,10 +589,13 @@ export function apply(ctx, options = {}) {
       const ui = getVocabUi(scope)
       const current = store.getFlashcardQueue({ preferredWord: ui.currentWord, locale: event?.locale }).current
       if (!current) return { toast: en ? 'No words due right now' : '今日任务已完成' }
-      const updated = store.reviewWord(current.word, rating, { locale: event?.locale })
+      const rawElapsed = Date.now() - (Number(ui.cardShownAtMs) || Date.now())
+      const elapsedMs = Math.max(1000, Math.min(120_000, rawElapsed))
+      const updated = store.reviewWord(current.word, rating, { locale: event?.locale, elapsedMs })
       const next = store.getFlashcardQueue({ excludeWord: current.word, locale: event?.locale }).current
       ui.currentWord = next?.word || ''
       ui.revealed = false
+      ui.cardShownAtMs = Date.now()
       const toastText =
         rating === 'again'
           ? en
@@ -741,9 +769,18 @@ export function apply(ctx, options = {}) {
         'save-fsrs-settings': (scope, event) => {
           const en = isEnglish(event?.locale)
           const values = event?.value?.values || {}
+          const rawAdaptive = values['data.fsrsForm.adaptivePacing']
+          const rawBudget = values['data.fsrsForm.dailyBudgetMinutes']
           const rawLimit = values['data.fsrsForm.dailyNewLimit']
           const rawRet = values['data.fsrsForm.fsrsRetention']
           const patch = {}
+          if (typeof rawAdaptive === 'boolean') {
+            patch.adaptive_pacing = rawAdaptive
+          }
+          if (rawBudget !== undefined && String(rawBudget).trim() !== '') {
+            const parsedBudget = Number.parseFloat(String(rawBudget))
+            if (Number.isFinite(parsedBudget)) patch.daily_budget_minutes = parsedBudget
+          }
           if (rawLimit !== undefined && String(rawLimit).trim() !== '') {
             const parsedLimit = Number.parseInt(String(rawLimit), 10)
             if (Number.isFinite(parsedLimit)) patch.daily_new_limit = parsedLimit
@@ -756,14 +793,17 @@ export function apply(ctx, options = {}) {
           const ui = getVocabUi(scope)
           const q = store.getFlashcardQueue({ preferredWord: ui.currentWord, locale: event?.locale })
           ui.currentWord = q.current?.word || ''
+          ui.cardShownAtMs = Date.now()
+          const toastText = next.adaptive_pacing
+            ? en
+              ? `Saved MPC: ${next.daily_budget_minutes}m, cap ${next.daily_new_limit}, today ${q.progress.todayBaseLimit}`
+              : `已启用防雪崩控量：${next.daily_budget_minutes}分/天 · 今日 ${q.progress.todayBaseLimit} 词`
+            : en
+              ? `Saved: ${next.daily_new_limit}/day, ${Math.round(next.fsrs_retention * 100)}%`
+              : `已保存：每日 ${next.daily_new_limit} 新词 · 保留率 ${Math.round(next.fsrs_retention * 100)}%`
           return [
             { type: 'refresh', id: 'anki-vocab' },
-            {
-              type: 'toast',
-              text: en
-                ? `Saved: ${next.daily_new_limit}/day, ${Math.round(next.fsrs_retention * 100)}%`
-                : `已保存：每日 ${next.daily_new_limit} 新词 · 保留率 ${Math.round(next.fsrs_retention * 100)}%`,
-            },
+            { type: 'toast', text: shortText(toastText, 40) },
           ]
         },
         'delete-word': (scope, event) => {
@@ -835,6 +875,7 @@ export function apply(ctx, options = {}) {
           const ui = getVocabUi(scope)
           ui.currentWord = word
           ui.revealed = false
+          ui.cardShownAtMs = Date.now()
           return { type: 'refresh', id: 'anki-vocab' }
         },
         'save-anki-path': (scope, event) => {
@@ -969,7 +1010,7 @@ export function apply(ctx, options = {}) {
             }
             const { sqliteBytes } = extractSqliteFromArchive(bytes)
             const analysis = analyzeAnkiCollection(sqliteBytes, {
-              config: { target_minutes_per_day: ankiMinutes, target_deck: ankiDeck },
+              config: buildAnkiAdaptiveConfig(),
             })
             applyAnkiAnalysisToStore(store, analysis, file.name || 'Anki backup')
             const next = store.getFlashcardQueue({ preferredWord: ui.currentWord, locale: event?.locale }).current

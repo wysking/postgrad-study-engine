@@ -8,6 +8,7 @@
  * - Memory panel keeps a calm emptyState + inline settings toggles so background
  *   LLM calls stay opt-in (off by default) and study mode can be toggled per chat.
  */
+import { formatAdaptiveBadge } from './adaptive.mjs'
 import { packBatchOptions, wordPackOptions } from './wordbooks.mjs'
 
 const isEn = (locale) => typeof locale === 'string' && locale.toLowerCase().startsWith('en')
@@ -353,14 +354,32 @@ function buildFsrsSettingsForm(en) {
     submitLabel: en ? 'Save pacing' : '保存复习节奏',
     children: [
       {
+        type: 'toggle',
+        label: en ? 'Adaptive anti-avalanche MPC (v3.1)' : '防雪崩智能控量（MPC v3.1）',
+        bind: 'data.fsrsForm.adaptivePacing',
+      },
+      {
         type: 'chips',
-        label: en ? 'Daily new words' : '每日新词上限',
+        label: en ? 'Daily time budget' : '每日学习时长预算',
+        bind: 'data.fsrsForm.dailyBudgetMinutes',
+        options: [
+          { label: en ? '10 min' : '10 分', value: '10' },
+          { label: en ? '15 min' : '15 分', value: '15' },
+          { label: en ? '20 min' : '20 分', value: '20' },
+          { label: en ? '30 min' : '30 分', value: '30' },
+        ],
+        required: true,
+      },
+      {
+        type: 'chips',
+        label: en ? 'Daily new-word cap' : '每日新词上限',
         bind: 'data.fsrsForm.dailyNewLimit',
         options: [
-          { label: en ? '10 / day' : '10 词/天', value: '10' },
-          { label: en ? '20 / day' : '20 词/天', value: '20' },
-          { label: en ? '30 / day' : '30 词/天', value: '30' },
-          { label: en ? '50 / day' : '50 词/天', value: '50' },
+          { label: en ? '10 / day' : '10 词', value: '10' },
+          { label: en ? '15 / day' : '15 词', value: '15' },
+          { label: en ? '20 / day' : '20 词', value: '20' },
+          { label: en ? '30 / day' : '30 词', value: '30' },
+          { label: en ? '50 / day' : '50 词', value: '50' },
         ],
         required: true,
       },
@@ -919,9 +938,41 @@ export function vocabPanelData(store, locale, uiState = {}) {
   const retentionText = progress.retentionPercent !== null ? `${progress.retentionPercent}%` : '—'
   const trendSum = progress.trend7d.reduce((a, b) => a + b, 0)
   const fsrsRetentionStr = settings.fsrs_retention.toFixed(2)
-  const pacingSummary = en
-    ? `Current pacing: ${settings.daily_new_limit} new/day (today cap ${progress.effectiveNewLimit}) · ${Math.round(settings.fsrs_retention * 100)}% target retention`
-    : `当前节奏：每日 ${settings.daily_new_limit} 新词（今日上限 ${progress.effectiveNewLimit}）· 目标保留率 ${Math.round(settings.fsrs_retention * 100)}%`
+  const budgetStr = ['10', '15', '20', '30'].includes(String(Math.round(settings.daily_budget_minutes)))
+    ? String(Math.round(settings.daily_budget_minutes))
+    : '15'
+  const plan = progress.adaptivePlan
+  const tomorrow = progress.tomorrowPreview
+  const pacingSummary = settings.adaptive_pacing
+    ? en
+      ? `Smart MPC: today ${progress.todayBaseLimit} new (cap ${settings.daily_new_limit}) · ${settings.daily_budget_minutes}m budget · ${Math.round(settings.fsrs_retention * 100)}% R*`
+      : `智能控量已开：今日 ${progress.todayBaseLimit} 新词（上限 ${settings.daily_new_limit}）· 预算 ${settings.daily_budget_minutes} 分 · 保留率 ${Math.round(settings.fsrs_retention * 100)}%`
+    : en
+      ? `Fixed pacing: ${settings.daily_new_limit} new/day (today cap ${progress.effectiveNewLimit}) · ${Math.round(settings.fsrs_retention * 100)}% target retention`
+      : `固定节奏：每日 ${settings.daily_new_limit} 新词（今日上限 ${progress.effectiveNewLimit}）· 目标保留率 ${Math.round(settings.fsrs_retention * 100)}%`
+
+  const adaptiveStatusLine =
+    settings.adaptive_pacing && plan
+      ? en
+        ? `Today: ${formatAdaptiveBadge(plan, 'en-US')} · α=${plan.damping_alpha} · 7d peak ${plan.peak_expected_reviews}`
+        : `今日档位：${formatAdaptiveBadge(plan, 'zh-CN')} · 阻尼 α=${plan.damping_alpha} · 7日预期峰 ${plan.peak_expected_reviews} 张`
+      : en
+        ? 'Adaptive MPC is off; using your fixed daily new-word limit.'
+        : '智能控量已关闭，按你选的固定新词数出卡。'
+
+  const tomorrowPreviewLine = tomorrow
+    ? en
+      ? `Tomorrow est.: ${tomorrow.recommended_limit} new (${tomorrow.badge_en}) — ${tomorrow.reason_en}`
+      : `明日预告：建议 ${tomorrow.recommended_limit} 新词（${tomorrow.badge_zh}）· ${tomorrow.reason}`
+    : ''
+
+  const interventionRegimes = new Set(['emergency_brake', 'soft_damp', 'recovery_floor', 'slew_ramp'])
+  const flashcardPacingNote =
+    settings.adaptive_pacing && plan && interventionRegimes.has(plan.regime)
+      ? en
+        ? `${formatAdaptiveBadge(plan, 'en-US')}: today ${progress.todayBaseLimit} new (α=${plan.damping_alpha})`
+        : `${formatAdaptiveBadge(plan, 'zh-CN')} · 今日新词调至 ${progress.todayBaseLimit}（阻尼 α=${plan.damping_alpha}）`
+      : ''
 
   const doneSummary = en
     ? `Reviewed ${progress.todayReviewed} today (${progress.todayNewLearned} new) · ${queueInfo.totalNewCount} unseen left`
@@ -956,6 +1007,9 @@ export function vocabPanelData(store, locale, uiState = {}) {
     trend7dCaption: en ? 'Reviews in last 7d' : '近 7 天累计复习',
     doneSummary,
     pacingSummary,
+    adaptiveStatusLine: shortText(adaptiveStatusLine, 160),
+    tomorrowPreviewLine: shortText(tomorrowPreviewLine, 180),
+    flashcardPacingNote: shortText(flashcardPacingNote, 120),
     pageSummary,
     heroLeftLabel: anki ? (en ? 'New limit' : '明日新词上限') : en ? 'Due' : '待复习',
     heroLeftValue: anki ? String(anki.recommended_new_limit) : String(queueInfo.dueCount),
@@ -982,7 +1036,9 @@ export function vocabPanelData(store, locale, uiState = {}) {
       mnemonic: current?.mnemonic || '',
     },
     fsrsForm: {
-      dailyNewLimit: ['10', '20', '30', '50'].includes(String(settings.daily_new_limit))
+      adaptivePacing: Boolean(settings.adaptive_pacing),
+      dailyBudgetMinutes: budgetStr,
+      dailyNewLimit: ['10', '15', '20', '30', '50'].includes(String(settings.daily_new_limit))
         ? String(settings.daily_new_limit)
         : '20',
       fsrsRetention: ['0.85', '0.90', '0.95'].includes(fsrsRetentionStr) ? fsrsRetentionStr : '0.90',
@@ -1130,6 +1186,18 @@ function buildAnkiTabChildren(store, en, canPick, uiState) {
           tone: 'muted',
           style: { size: 'caption' },
         },
+        {
+          type: 'text',
+          text: { $: 'data.adaptiveStatusLine' },
+          tone: 'muted',
+          style: { size: 'caption' },
+        },
+        {
+          type: 'text',
+          text: { $: 'data.tomorrowPreviewLine' },
+          tone: 'muted',
+          style: { size: 'caption' },
+        },
         buildFsrsSettingsForm(en),
       ],
     },
@@ -1241,6 +1309,12 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
   const hasUndo = Boolean(queueInfo?.progress?.hasUndo)
   const hasUnseen = (queueInfo?.totalNewCount || 0) > 0
   const isStyleSample = Boolean(queueInfo?.current?.style_sample)
+  const activePlan = queueInfo?.progress?.adaptivePlan
+  const showFlashcardPacingNote =
+    Boolean(queueInfo?.progress?.adaptivePacing) &&
+    Boolean(activePlan) &&
+    ['emergency_brake', 'soft_damp', 'recovery_floor', 'slew_ramp'].includes(activePlan.regime)
+  const hasTomorrowPreview = Boolean(queueInfo?.progress?.tomorrowPreview)
 
   const progressBandNode = {
     type: 'stack',
@@ -1260,6 +1334,16 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
         spans: { $: 'data.progressBandSpans' },
         style: { size: 'caption', align: 'center' },
       },
+      ...(showFlashcardPacingNote
+        ? [
+            {
+              type: 'text',
+              text: { $: 'data.flashcardPacingNote' },
+              tone: 'muted',
+              style: { size: 'caption', align: 'center' },
+            },
+          ]
+        : []),
     ],
   }
 
@@ -1335,6 +1419,22 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
         ],
       },
       { type: 'actions', items: doneActions.slice(0, 4) },
+      ...(hasTomorrowPreview
+        ? [
+            {
+              type: 'stack',
+              style: { card: 'surface', padding: 'M', gap: 'S' },
+              children: [
+                {
+                  type: 'text',
+                  text: { $: 'data.tomorrowPreviewLine' },
+                  tone: 'muted',
+                  style: { size: 'caption', align: 'center' },
+                },
+              ],
+            },
+          ]
+        : []),
     ]
   } else {
     const flashcardChildren = [
