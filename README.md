@@ -21,7 +21,7 @@
 
 **简体中文** · [English](README.en.md)
 &nbsp;&nbsp;|&nbsp;&nbsp;
-[Colab 在线体验](https://colab.research.google.com/github/wysking/postgrad-study-engine/blob/main/demo.ipynb) · [Architecture Reference](docs/ARCHITECTURE_REFERENCE.md) · [llms.txt](llms.txt) · [双 AI 接入（Gemini / ChatGPT）](docs/AI_INTEGRATIONS.md) · [贡献指南](CONTRIBUTING.md)
+[Colab 在线体验](https://colab.research.google.com/github/wysking/postgrad-study-engine/blob/main/demo.ipynb) · [Architecture Reference](docs/ARCHITECTURE_REFERENCE.md) · [llms.txt](llms.txt) · [三端适配生态（桌面 / 云端 / 移动端）](docs/AI_INTEGRATIONS.md) · [贡献指南](CONTRIBUTING.md)
 
 </div>
 
@@ -160,43 +160,41 @@ flowchart LR
 
 ---
 
-## 🔌 云端与移动端 AI 接入方案（Gemini / ChatGPT / DSH Go）
+## 🔌 三端适配生态（桌面 / 云端无服务器 / 安卓原生移动端）
 
-同一份 `Schema 1.0` 记忆账本理念，同时覆盖 **Gemini**、**ChatGPT / Codex** 与 **DSH Go 安卓原生插件**——按你的习惯自由选择：
+同一套长期记忆与间隔重复理念，按不同设备与场景拆分为 **3 个独立端**——既可单端独立使用，也可按需组合：
 
 <table>
   <tr>
-    <td width="50%" valign="top">
-      <h3>🌐 方案 A：Gemini 原生全谷歌桥接（零远程 MCP）</h3>
-      <p><b>Google Drive 只读镜像 + Gmail 草稿 + Google Apps Script V8 → GitHub Actions</b></p>
+    <td width="33%" valign="top">
+      <h3>💻 桌面 / CLI 端</h3>
+      <p><b>Codex CLI / ChatGPT / 本地 Python 引擎</b></p>
       <ul>
-        <li>复用原生 Gemini 聊天与 02:00 定时复盘，<b>零付费 LLM API</b></li>
-        <li>零易断连第三方远程 GitHub MCP、零 GCP 绑卡、零公网 <code>doPost</code></li>
-        <li>内置 Drive v3 原地快写（2–3 秒）、单仓 PAT、本地 Schema 校验与 11 项 Node.js 测试</li>
+        <li>零依赖本地 CLI（<code>python -m scripts.study</code>）与内置 <code>skills/study-tutor/SKILL.md</code></li>
+        <li>结构化提交 <code>inbox/&lt;request_id&gt;.json</code> 并核验 <code>outbox</code> 回执，可配合定时复盘刷新 <code>analysis/learner_context.md</code></li>
+        <li>适合长推导、错因复盘与完全离线自建 Vault</li>
       </ul>
-      <p>👉 <a href="integrations/google-native-bridge/"><b>复制全套桥接代码与提示词 →</b></a></p>
+      <p>👉 <a href="docs/AI_INTEGRATIONS.md"><b>查看接入指南 →</b></a></p>
     </td>
-    <td width="50%" valign="top">
-      <h3>🤖 方案 B：ChatGPT / OpenAI / Codex 直连接入</h3>
-      <p><b>ChatGPT（GitHub 连接器 / Scheduled）· Codex CLI → GitHub Actions</b></p>
+    <td width="33%" valign="top">
+      <h3>🌐 云端无服务器端</h3>
+      <p><b>Gemini 原生全谷歌桥接 + AnkiWeb 夜间闭环</b></p>
       <ul>
-        <li>直接加载仓库内置 <code>skills/study-tutor/SKILL.md</code>，结构化提交 <code>inbox/&lt;request_id&gt;.json</code> 并核验 <code>outbox</code> 回执</li>
-        <li>支持配置每日定时定性复盘任务，串联同题多轮推导并刷新 <code>analysis/learner_context.md</code></li>
-        <li>同时支持纯本地 CLI（<code>python -m scripts.study</code>），完全离线运行</li>
+        <li>Drive v3 只读镜像 + Gmail 草稿 + Apps Script V8 → GitHub Actions（零远程 MCP、零公网 <code>doPost</code>、零付费 API）</li>
+        <li>配合 <code>integrations/ankiweb-sync/</code> 实现 AnkiDroid 只读遥测拉取、动态新词控量与可选助记工坊</li>
+        <li>适合手机/网页多端协同且希望自动归档 Git Vault 的用户</li>
       </ul>
-      <p>👉 <a href="docs/AI_INTEGRATIONS.md"><b>查看全生态完整对比与接入指南 →</b></a></p>
+      <p>👉 <a href="integrations/google-native-bridge/"><b>桥接源码 →</b></a> · <a href="integrations/ankiweb-sync/"><b>Anki 闭环 →</b></a></p>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2" valign="top">
-      <h3>📱 方案 D：DSH Go 安卓原生插件「学习搭子 · 背单词/错题本/Anki」（<code>dsh-go-study</code>）</h3>
-      <p><b>零配置一键安装 · 纯本机进程内运行（零 MCP 断连、无需 GitHub/定时任务）</b></p>
+    <td width="33%" valign="top">
+      <h3>📱 安卓原生移动端</h3>
+      <p><b>DSH Go 插件 <code>dsh-go-study</code>（已上架 npm 与市场）</b></p>
       <ul>
-        <li>面向移动端新手：聊天框自带<b>状态条</b>、<b>「记错题 / 抽查单词」快捷胶囊</b>、长按<b>「记住这段 / 记成错因」</b>菜单与 2 个原生交互面板</li>
-        <li>自动跨窗口记住学习画像与常犯错因（空闲自动整理 / 一键整理），内置生词本支持原地标红旗一键换助记</li>
-        <li>通过系统文件选择只读导入 <b>AnkiDroid <code>.colpkg</code>（无媒体）或 <code>.tsv</code></b>（严格跳过 <code>Private_Hook</code>），输出次日新词上限建议、总忘词/红旗词并一键复制更新 TSV 导回</li>
+        <li>零配置装完即用：独立离线 <b>FSRS v4.5</b> 闪卡（4 档评分、每日新词配额、保留率、撤销一步、7 天趋势与连胜）、4 套共 <b>2,000 精修词库</b>与 AI 风格自学习助记</li>
+        <li>默认不后台耗额度（可按对话一键开关学习模式），内置错因本与聊天长按快记</li>
+        <li>支持多软件词表导入（上限 5,000 词）、一键导出 TSV，以及可选 AnkiDroid 联动</li>
       </ul>
-      <p>👉 <a href="integrations/dsh-go-plugin/"><b>查看 DSH Go 插件源码与安装指引 →</b></a></p>
+      <p>👉 <a href="integrations/dsh-go-plugin/"><b>查看插件源码与市场安装 →</b></a></p>
     </td>
   </tr>
 </table>
@@ -267,7 +265,7 @@ xerj ask --corpus wysking--postgrad-study-engine "How does the Apps Script bridg
 | 主题 | 入口 |
 | :--- | :--- |
 | **AI Agent 检索与英文符号索引** | [`llms.txt`](llms.txt) · [Architecture & Protocol Reference (`file:line`)](docs/ARCHITECTURE_REFERENCE.md) · [XERJ Corpus Hub](https://hub.xerj.org/corpus/wysking--postgrad-study-engine) |
-| **双生态 AI 接入（Gemini / ChatGPT）** | [双生态接入总览](docs/AI_INTEGRATIONS.md) · [Google 原生桥接源码包](integrations/google-native-bridge/) |
+| **三端适配生态（桌面 / 云端 / 移动端）** | [接入总览](docs/AI_INTEGRATIONS.md) · [Google 原生桥接](integrations/google-native-bridge/) · [DSH Go 安卓原生插件](integrations/dsh-go-plugin/) |
 | **AnkiDroid + FSRS 词汇套件** | [AnkiWeb 同步、动态控量与 AI 预填工坊](integrations/ankiweb-sync/) |
 | **架构详述与快速上手** | [完整架构与 FAQ](docs/ARCHITECTURE_OVERVIEW.md) · [首次接入指南](docs/GETTING_STARTED.md) · [日常学习与定期复盘](docs/EVERYDAY_LEARNING.md) |
 | **遗忘曲线、FSRS 与调度引擎** | [学习模型与 FSRS](docs/LEARNING_MODELS.md) · [全局约束调度器](docs/GLOBAL_SCHEDULER.md) · [v0.5.0 校准报告](docs/CALIBRATION_REPORT_0_5_0.md) |

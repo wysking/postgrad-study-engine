@@ -21,7 +21,7 @@
 
 [简体中文](README.md) · **English**
 &nbsp;&nbsp;|&nbsp;&nbsp;
-[Run in Colab](https://colab.research.google.com/github/wysking/postgrad-study-engine/blob/main/demo.ipynb) · [Architecture Reference](docs/ARCHITECTURE_REFERENCE.md) · [llms.txt](llms.txt) · [Dual AI Setup (Gemini / ChatGPT)](docs/AI_INTEGRATIONS.md#english-dual-ai-integration-guide) · [Contributing](CONTRIBUTING.md)
+[Run in Colab](https://colab.research.google.com/github/wysking/postgrad-study-engine/blob/main/demo.ipynb) · [Architecture Reference](docs/ARCHITECTURE_REFERENCE.md) · [llms.txt](llms.txt) · [Three-Surface Ecosystem (Desktop / Cloud / Mobile)](docs/AI_INTEGRATIONS.md#english-dual-ai-integration-guide) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -160,31 +160,41 @@ flowchart LR
 
 ---
 
-## 🔌 Two Ready-to-Deploy AI Integrations (Gemini & ChatGPT / Codex)
+## 🔌 Three-Surface Ecosystem (Desktop / Serverless Cloud / Android Native)
 
-Both tracks write to the exact same private Git Vault (`Schema 1.0`), so you can switch models or mix devices without losing a single day of memory:
+One shared memory and spaced-repetition design, packaged cleanly across three surfaces—use any one standalone or combine them as needed:
 
 <table>
   <tr>
-    <td width="50%" valign="top">
-      <h3>🌐 Track A: Gemini Google-Native Bridge (Zero Remote MCP)</h3>
-      <p><b>Google Drive Mirrors + Gmail Drafts + Apps Script V8 → GitHub Actions</b></p>
+    <td width="33%" valign="top">
+      <h3>💻 Desktop / CLI</h3>
+      <p><b>Codex CLI / ChatGPT / Local Python Engine</b></p>
       <ul>
-        <li>Works with native Gemini chat &amp; 02:00 scheduled reviews — <b>zero paid LLM API</b></li>
-        <li>No fragile third-party remote GitHub MCP, no GCP billing, no public <code>doPost</code> Web App</li>
-        <li>Includes Drive API v3 fast in-place updates (2–3s), single-repo PAT, local schema checks &amp; 11 Node.js tests</li>
+        <li>Zero-dependency local CLI (<code>python -m scripts.study</code>) and built-in <code>skills/study-tutor/SKILL.md</code></li>
+        <li>Submits structured <code>inbox/&lt;request_id&gt;.json</code> requests, verifies <code>outbox</code> receipts, and refreshes <code>analysis/learner_context.md</code></li>
+        <li>Best for deep multi-step derivations, error diagnosis, and fully offline Git Vaults</li>
       </ul>
-      <p>👉 <a href="integrations/google-native-bridge/"><b>Copy the full bridge code &amp; prompts →</b></a></p>
+      <p>👉 <a href="docs/AI_INTEGRATIONS.md#english-dual-ai-integration-guide"><b>Integration guide →</b></a></p>
     </td>
-    <td width="50%" valign="top">
-      <h3>🤖 Track B: ChatGPT / OpenAI / Codex Integration</h3>
-      <p><b>ChatGPT (GitHub Connector / Scheduled) · Codex CLI → GitHub Actions</b></p>
+    <td width="33%" valign="top">
+      <h3>🌐 Serverless Cloud</h3>
+      <p><b>Gemini Google-Native Bridge + AnkiWeb Nightly Loop</b></p>
       <ul>
-        <li>Load the built-in <code>skills/study-tutor/SKILL.md</code> to write structured <code>inbox/&lt;request_id&gt;.json</code> requests and verify exact <code>outbox</code> receipts</li>
-        <li>Schedule periodic qualitative reviews that refresh <code>analysis/learner_context.md</code> across multi-turn derivations</li>
-        <li>Also runs completely offline via local Python CLI (<code>python -m scripts.study</code>)</li>
+        <li>Drive v3 mirrors + Gmail drafts + Apps Script V8 → GitHub Actions (zero remote MCP, zero public <code>doPost</code>, zero paid LLM API)</li>
+        <li>Pairs with <code>integrations/ankiweb-sync/</code> for read-only AnkiDroid telemetry, adaptive daily new-card caps, and optional mnemonic studio</li>
+        <li>Best for cross-device workflows syncing automatically into a private Git Vault</li>
       </ul>
-      <p>👉 <a href="docs/AI_INTEGRATIONS.md#english-dual-ai-integration-guide"><b>Compare both integration tracks →</b></a></p>
+      <p>👉 <a href="integrations/google-native-bridge/"><b>Bridge code →</b></a> · <a href="integrations/ankiweb-sync/"><b>Anki loop →</b></a></p>
+    </td>
+    <td width="33%" valign="top">
+      <h3>📱 Android Native Mobile</h3>
+      <p><b>DSH Go Plugin <code>dsh-go-study</code> (Published on npm &amp; Market)</b></p>
+      <ul>
+        <li>Zero-config install: standalone offline <b>FSRS v4.5</b> flashcards (4-grade ratings, daily new-card quota, retention target, single-step undo, 7-day trend &amp; streak), <b>2,000 refined words</b> &amp; local style-aligned AI hooks</li>
+        <li>Background LLM tasks default OFF with per-chat study mode toggles, native error log, and long-press capture</li>
+        <li>Supports 5,000-word multi-app import, one-tap TSV export, and optional AnkiDroid sync</li>
+      </ul>
+      <p>👉 <a href="integrations/dsh-go-plugin/"><b>Plugin source &amp; install →</b></a></p>
     </td>
   </tr>
 </table>
@@ -255,7 +265,7 @@ xerj ask --corpus wysking--postgrad-study-engine "How does the Apps Script bridg
 | Topic | Links |
 | :--- | :--- |
 | **AI Agent & Symbol Reference** | [`llms.txt`](llms.txt) · [Architecture & Protocol Reference (`file:line`)](docs/ARCHITECTURE_REFERENCE.md) · [XERJ Corpus Hub](https://hub.xerj.org/corpus/wysking--postgrad-study-engine) |
-| **Dual AI Setup (Gemini / ChatGPT)** | [Dual AI Integration Guide](docs/AI_INTEGRATIONS.md#english-dual-ai-integration-guide) · [Google-Native Bridge Package](integrations/google-native-bridge/) |
+| **Three-Surface Ecosystem** | [Integration Guide](docs/AI_INTEGRATIONS.md#english-dual-ai-integration-guide) · [Google-Native Bridge](integrations/google-native-bridge/) · [DSH Go Android Plugin](integrations/dsh-go-plugin/) |
 | **AnkiDroid + FSRS Companion** | [AnkiWeb Sync, Adaptive Load Controller & Pre-Fill Studio](integrations/ankiweb-sync/) |
 | **Architecture & Getting Started** | [Architecture & FAQ](docs/ARCHITECTURE_OVERVIEW.md#english-technical-overview) · [First-Time Setup](docs/GETTING_STARTED.md) · [Everyday Learning & Review](docs/EVERYDAY_LEARNING.md#english-setup-guide) |
 | **Forgetting Curves, FSRS & Scheduler** | [Learning Models & FSRS](docs/LEARNING_MODELS.md) · [Global Constrained Scheduler](docs/GLOBAL_SCHEDULER.md) · [v0.5.0 Calibration Report](docs/CALIBRATION_REPORT_0_5_0.md) |
