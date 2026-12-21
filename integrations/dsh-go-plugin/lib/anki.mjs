@@ -9,7 +9,7 @@
  * - Uses Node 24 built-in node:zlib (Deflate + Zstd) and node:sqlite readOnly.
  */
 import { randomUUID } from 'node:crypto'
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -307,8 +307,11 @@ function detectStorageState(storageRoots) {
 export function discoverAnkiFile(options = {}) {
   const cfg = { ...DEFAULT_ANKI_SCAN_CONFIG, ...options }
   const storageRoots = Array.isArray(cfg.storageRoots) ? cfg.storageRoots : DEFAULT_ANKI_SCAN_CONFIG.storageRoots
-  const directPaths = Array.isArray(cfg.directPaths) ? cfg.directPaths : []
-  const scanDirs = Array.isArray(cfg.scanDirs) ? cfg.scanDirs : []
+  const customPath = typeof cfg.customPath === 'string' ? cfg.customPath.trim() : ''
+  const baseDirect = Array.isArray(cfg.directPaths) ? cfg.directPaths : []
+  const baseScan = Array.isArray(cfg.scanDirs) ? cfg.scanDirs : []
+  const directPaths = customPath ? [customPath, ...baseDirect] : baseDirect
+  const scanDirs = customPath ? [customPath, ...baseScan] : baseScan
   const exts = (Array.isArray(cfg.extensions) ? cfg.extensions : DEFAULT_ANKI_SCAN_CONFIG.extensions).map((e) =>
     String(e || '').toLowerCase(),
   )
@@ -898,8 +901,26 @@ export function readAnkiFileSnapshot(filePath, options = {}) {
   return { analysis, stat: { mtimeMs: st.mtimeMs, size: st.size, name: basename(filePath) } }
 }
 
-/** Parse plain TSV/CSV vocab lists (reads only columns 0 and 1, ignoring col 2+). */
-export function parseVocabDelimited(rawInput) {
+const HEADER_WORD_RE = /^(?:word|spelling|term|单词|词条|词汇|序号|#|id|index|no\.?)$/i
+const PHONETIC_LINE_RE = /^([A-Za-z][A-Za-z'’ -]{0,60}?)\s+(?:\/[^/]+\/|\[[^\]]+\])\s*(.*)$/
+const COLON_DASH_RE = /^([A-Za-z][A-Za-z'’ -]{0,60}?)\s*[:：\-—–]\s*(.+)$/
+
+function parseDelimitedRow(line, delimiter) {
+  const cols = line.split(delimiter).map((c) => stripHtml(c.replace(/^"|"$/g, '')))
+  if (cols.length >= 2 && /^\d+$/.test(cols[0]) && cols[1]) {
+    // Eudic CSV/TSV often starts with a row index column.
+    return { word: cols[1], meaning: cols[2] || '' }
+  }
+  return { word: cols[0] || '', meaning: cols[1] || '' }
+}
+
+/**
+ * Parse TSV/CSV/TXT vocab lists (up to 5,000 words).
+ * Supports Anki TSV/CSV (reads only first 2 columns, skips col 2+ private hooks),
+ * Eudic CSV/TSV (skips leading numeric index column), and MoMo/Bubei/Shanbay/Baicizhan TXT exports.
+ */
+export function parseVocabDelimited(rawInput, options = {}) {
+  const maxWords = Math.max(1, Math.min(5000, Number.isInteger(options.maxWords) ? options.maxWords : 5000))
   const text = Buffer.isBuffer(rawInput) ? rawInput.toString('utf8') : String(rawInput || '')
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
   const words = []
@@ -913,16 +934,44 @@ export function parseVocabDelimited(rawInput) {
       else if (line.toLowerCase().startsWith('#separator:comma')) sep = ','
       continue
     }
-    const delimiter = sep || (line.includes('\t') ? '\t' : ',')
-    const cols = line.split(delimiter)
-    const word = stripHtml(cols[0] || '')
-    const meaning = stripHtml(cols[1] || '').slice(0, 120)
-    if (!word || /^word$/i.test(word) || word === '单词') continue
+    let word = ''
+    let meaning = ''
+    const effectiveSep = sep && line.includes(sep) ? sep : null
+    if (effectiveSep || line.includes('\t') || (line.includes(',') && !line.includes('，'))) {
+      const delimiter = effectiveSep || (line.includes('\t') ? '\t' : ',')
+      const parsed = parseDelimitedRow(line, delimiter)
+      word = parsed.word
+      meaning = parsed.meaning
+    } else {
+      const phoneticMatch = line.match(PHONETIC_LINE_RE)
+      if (phoneticMatch) {
+        word = phoneticMatch[1].trim()
+        meaning = phoneticMatch[2].trim()
+      } else {
+        const pairMatch = line.match(COLON_DASH_RE)
+        if (pairMatch) {
+          word = pairMatch[1].trim()
+          meaning = pairMatch[2].trim()
+        } else if (/^[A-Za-z][A-Za-z'’-]{0,50}$/.test(line)) {
+          word = line
+          meaning = ''
+        } else {
+          const spIdx = line.search(/\s{2,}|\s(?=[\u4e00-\u9fff])/)
+          if (spIdx > 0) {
+            word = line.slice(0, spIdx).trim()
+            meaning = line.slice(spIdx).trim()
+          }
+        }
+      }
+    }
+    word = stripHtml(word).slice(0, 80)
+    meaning = stripHtml(meaning).slice(0, 120)
+    if (!word || HEADER_WORD_RE.test(word)) continue
     const key = word.toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
-    words.push({ word, meaning, flagged: false, lapses: 0, source: 'tsv' })
-    if (words.length >= 200) break
+    words.push({ word, meaning, flagged: false, lapses: 0, source: 'import' })
+    if (words.length >= maxWords) break
   }
   return words
 }
@@ -945,4 +994,33 @@ export function exportAnkiUpdateTsv(words) {
     lines.push(`${word}\t${meaning}\t${mnemonic}`)
   }
   return `${lines.join('\n')}\n`
+}
+
+/** Write the Anki update TSV straight into the mounted Download folder when available. */
+export function exportAnkiTsvToDownload(words, options = {}) {
+  const tsv = exportAnkiUpdateTsv(words)
+  const targetDirs = Array.isArray(options.targetDirs)
+    ? options.targetDirs
+    : ['/sdcard/Download', '/storage/emulated/0/Download']
+  const fileName = String(options.fileName || 'dsh-go-study-anki.tsv').replace(/[^A-Za-z0-9._-]/g, '_')
+  let sawExisting = false
+  for (const dir of targetDirs) {
+    try {
+      const st = statSync(dir)
+      if (!st.isDirectory()) continue
+      sawExisting = true
+      const outPath = join(dir, fileName)
+      const tmpPath = `${outPath}.${randomUUID().slice(0, 8)}.tmp`
+      writeFileSync(tmpPath, tsv, 'utf8')
+      renameSync(tmpPath, outPath)
+      return { ok: true, path: outPath, count: (words || []).length, tsv }
+    } catch {
+      // Try next mounted Download path.
+    }
+  }
+  return {
+    ok: false,
+    reason: sawExisting ? 'write_failed' : 'storage_not_mounted',
+    tsv,
+  }
 }

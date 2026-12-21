@@ -11,6 +11,7 @@ import {
   analyzeAnkiCollection,
   DEFAULT_ADAPTIVE_CONFIG,
   discoverAnkiFile,
+  exportAnkiTsvToDownload,
   exportAnkiUpdateTsv,
   extractSqliteFromArchive,
   extractWordAndDef,
@@ -292,6 +293,72 @@ test('discoverAnkiFile respects priority order and readAnkiFileSnapshot parses t
     assert.equal(JSON.stringify(snap).includes('TOP_SECRET_PRIVATE_HOOK_NEVER_LEAK'), false)
     assert.equal(snap.analysis.flagged_words.some((w) => w.word === 'ubiquitous'), true)
     assert.equal(readFileSync(direct1).equals(before), true)
+
+    // customPath takes highest priority over direct paths
+    const customDir = join(dir, 'custom')
+    mkdirSync(customDir, { recursive: true })
+    const customDb = join(customDir, 'custom.anki2')
+    writeFileSync(customDb, rawSqlite)
+    const foundCustom = discoverAnkiFile({
+      customPath: customDb,
+      directPaths: [direct1, direct2],
+      scanDirs: [backups],
+    })
+    assert.equal(foundCustom.found, true)
+    assert.equal(foundCustom.path, customDb)
+    assert.equal(foundCustom.sourceKind, 'direct')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('parseVocabDelimited supports 5,000-word cap and MoMo/Bubei/Eudic/Shanbay/Baicizhan formats', () => {
+  const mixedText = [
+    '#separator:tab',
+    '序号,单词,释义',
+    '1,abandon,v. 放弃',
+    'adapt\t适应\tIGNORED_SECRET_COL',
+    'ephemeral /ɪˈfemərəl/ adj. 短暂的',
+    'pragmatic - 务实的',
+    'candid: 坦率的',
+    'lucid 清晰的',
+    'resilience',
+  ].join('\n')
+  const parsedMixed = parseVocabDelimited(mixedText)
+  assert.deepEqual(
+    parsedMixed.map((w) => w.word),
+    ['abandon', 'adapt', 'ephemeral', 'pragmatic', 'candid', 'lucid', 'resilience'],
+  )
+  assert.equal(parsedMixed[0].meaning, 'v. 放弃')
+  assert.equal(parsedMixed[2].meaning, 'adj. 短暂的')
+  assert.equal(JSON.stringify(parsedMixed).includes('IGNORED_SECRET_COL'), false)
+
+  // Verify >200 works and hard cap stops at 5,000
+  const lines600 = Array.from({ length: 600 }, (_, i) => `word${i}\t释义${i}`).join('\n')
+  assert.equal(parseVocabDelimited(lines600).length, 600)
+  const lines5200 = Array.from({ length: 5200 }, (_, i) => `big${i}\t释义${i}`).join('\n')
+  assert.equal(parseVocabDelimited(lines5200).length, 5000)
+})
+
+test('exportAnkiTsvToDownload writes atomically to target dir and falls back when unmounted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-export-'))
+  try {
+    const words = [
+      { word: 'ephemeral', meaning: '短暂的', mnemonic: '一飞没了' },
+      { word: 'lucid', meaning: '清晰的', mnemonic: '思路明亮' },
+    ]
+    const okOut = exportAnkiTsvToDownload(words, { targetDirs: [dir] })
+    assert.equal(okOut.ok, true)
+    assert.equal(okOut.count, 2)
+    assert.equal(okOut.path, join(dir, 'dsh-go-study-anki.tsv'))
+    const written = readFileSync(okOut.path, 'utf8')
+    assert.match(written, /^#separator:tab/m)
+    assert.match(written, /^ephemeral\t短暂的\t一飞没了$/m)
+
+    const fallbackOut = exportAnkiTsvToDownload(words, { targetDirs: [join(dir, 'missing-dir')] })
+    assert.equal(fallbackOut.ok, false)
+    assert.equal(fallbackOut.reason, 'storage_not_mounted')
+    assert.match(fallbackOut.tsv, /^#separator:tab/m)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

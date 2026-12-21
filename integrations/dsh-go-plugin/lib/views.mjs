@@ -1,13 +1,14 @@
 /**
  * Native DSH Go v2 views (`accent: "app"` so colors follow the user's App theme).
  *
- * - Vocab panel opens straight into word-pack selection when empty (never gated
- *   behind Anki import), and straight into a zero-token flashcard once populated.
- * - Memory panel provides an inline native mistake form + one-tap resolve so
- *   only "出同类题" starts a chat prompt.
- * - No `style: "primary"` on v2 buttons, no password inputs, automatic v1 fallback.
+ * - Vocab panel opens straight into 4x500 word-pack selection with batch sizing
+ *   when empty, and into a zero-token FSRS v4.5 flashcard deck when populated.
+ * - Library tab supports search, status filter chips, and 20-item pagination for
+ *   decks up to 5,000 words.
+ * - Memory panel keeps a calm emptyState + inline settings toggles so background
+ *   LLM calls stay opt-in (off by default) and study mode can be toggled per chat.
  */
-import { wordPackOptions } from './wordbooks.mjs'
+import { packBatchOptions, wordPackOptions } from './wordbooks.mjs'
 
 const isEn = (locale) => typeof locale === 'string' && locale.toLowerCase().startsWith('en')
 
@@ -26,7 +27,8 @@ function supportsV2Layout(caps) {
     set.has('emptyState') &&
     set.has('form') &&
     set.has('textField') &&
-    set.has('chips')
+    set.has('chips') &&
+    set.has('toggle')
   )
 }
 
@@ -36,23 +38,30 @@ export function isMemoryEmpty(store) {
 }
 
 export function isVocabEmpty(store) {
-  const s = store.getStats()
-  return s.vocabCount === 0
+  return store.getStats().vocabCount === 0
 }
 
 // ── Composer strip (<= 24 chars) ────────────────────────────────────────────
 
-export function buildStripData(stats, locale) {
+export function buildStripData(stats, locale, opts = {}) {
   const en = isEn(locale)
+  const studyEnabled = opts.studyEnabled !== false
+  if (!studyEnabled) {
+    return {
+      text: shortText(
+        en ? `Paused · W:${stats.vocabCount} E:${stats.activeMistakes}` : `已暂停 · 词${stats.vocabCount} · 错${stats.activeMistakes}`,
+        24,
+      ),
+    }
+  }
   if (stats.records === 0 && stats.activeMistakes === 0 && stats.vocabCount === 0) {
-    return { text: en ? 'Study Buddy' : '学习搭子 · 点开记词记错' }
+    return { text: en ? 'Study Buddy' : '学习搭子 · 点开背词' }
   }
   if (en) {
     return { text: shortText(`W:${stats.vocabCount} E:${stats.activeMistakes} N:${stats.records}`, 24) }
   }
-  const full = `词${stats.vocabCount} · 错因${stats.activeMistakes} · 记${stats.records}`
-  if (full.length <= 24) return { text: full }
-  return { text: shortText(`词${stats.vocabCount}·错${stats.activeMistakes}·记${stats.records}`, 24) }
+  const full = `词${stats.vocabCount} · 错${stats.activeMistakes} · 记${stats.records}`
+  return { text: shortText(full, 24) }
 }
 
 // ── Tool cards (v2, accent: "app", read-only, <= 8 KiB) ─────────────────────
@@ -231,6 +240,36 @@ function buildMistakeForm(en) {
   }
 }
 
+function buildSettingsForm(en) {
+  return {
+    type: 'form',
+    submit: 'save-settings',
+    submitLabel: en ? 'Save settings' : '保存设置',
+    children: [
+      {
+        type: 'toggle',
+        label: en ? 'Study mode in this chat' : '当前对话开启学习模式',
+        bind: 'data.settingsForm.sessionStudyMode',
+      },
+      {
+        type: 'toggle',
+        label: en ? 'Enable study mode by default' : '新对话默认开启学习模式',
+        bind: 'data.settingsForm.defaultStudyMode',
+      },
+      {
+        type: 'toggle',
+        label: en ? 'Auto-archive each turn (uses tokens)' : '轮末自动归档（默认关，耗少量额度）',
+        bind: 'data.settingsForm.autoArchive',
+      },
+      {
+        type: 'toggle',
+        label: en ? 'Auto-refresh profile when idle (uses tokens)' : '空闲自动整理画像（默认关，耗少量额度）',
+        bind: 'data.settingsForm.autoConsolidate',
+      },
+    ],
+  }
+}
+
 function buildAddWordForm(en) {
   return {
     type: 'form',
@@ -271,20 +310,110 @@ function buildPackForm(en, locale, submitLabel) {
     children: [
       {
         type: 'chips',
-        label: en ? 'Built-in word packs' : '选一套高频词包',
+        label: en ? 'Built-in packs (2,000 words)' : '内置高频词包（共 2,000 词）',
         bind: 'data.packForm.pack',
         options: wordPackOptions(locale),
+        required: true,
+      },
+      {
+        type: 'chips',
+        label: en ? 'How many to add this time' : '这次先领多少词',
+        bind: 'data.packForm.batch',
+        options: packBatchOptions(locale),
         required: true,
       },
     ],
   }
 }
 
-// ── Native panel 1: Study Memory & Errors ───────────────────────────────────
+function buildEditHookForm(en) {
+  return {
+    type: 'form',
+    submit: 'edit-mnemonic',
+    submitLabel: en ? 'Save hook' : '保存我的钩子',
+    children: [
+      {
+        type: 'textField',
+        label: en ? 'My memory hook' : '自定义记忆钩子',
+        bind: 'data.editHookForm.mnemonic',
+        placeholder: en ? 'Root, sound hook, or visual contrast (12-38 chars)' : '词根拆解、谐音画面或近形对比（12-38字）',
+        multiline: true,
+        maxLines: 3,
+        maxLength: 200,
+        required: true,
+      },
+    ],
+  }
+}
 
-export function memoryPanelData(store, locale) {
+function buildFsrsSettingsForm(en) {
+  return {
+    type: 'form',
+    submit: 'save-fsrs-settings',
+    submitLabel: en ? 'Save pacing' : '保存复习节奏',
+    children: [
+      {
+        type: 'chips',
+        label: en ? 'Daily new words' : '每日新词上限',
+        bind: 'data.fsrsForm.dailyNewLimit',
+        options: [
+          { label: en ? '10 / day' : '10 词/天', value: '10' },
+          { label: en ? '20 / day' : '20 词/天', value: '20' },
+          { label: en ? '30 / day' : '30 词/天', value: '30' },
+          { label: en ? '50 / day' : '50 词/天', value: '50' },
+        ],
+        required: true,
+      },
+      {
+        type: 'chips',
+        label: en ? 'Target retention' : '目标记忆保留率',
+        bind: 'data.fsrsForm.fsrsRetention',
+        options: [
+          { label: en ? '85% Easy' : '85% 轻松', value: '0.85' },
+          { label: en ? '90% Balanced' : '90% 均衡', value: '0.90' },
+          { label: en ? '95% Sprint' : '95% 冲刺', value: '0.95' },
+        ],
+        required: true,
+      },
+    ],
+  }
+}
+
+function buildSearchForm(en) {
+  return {
+    type: 'form',
+    submit: 'search-vocab',
+    submitLabel: en ? 'Filter' : '搜索筛选',
+    children: [
+      {
+        type: 'textField',
+        label: en ? 'Search deck' : '搜词条 / 释义 / 助记',
+        bind: 'data.searchForm.query',
+        placeholder: en ? 'Keyword (leave empty for all)' : '输入关键词，留空看全部',
+        maxLength: 60,
+      },
+      {
+        type: 'chips',
+        label: en ? 'Status' : '状态筛选',
+        bind: 'data.searchForm.filter',
+        options: [
+          { label: en ? 'All' : '全部', value: 'all' },
+          { label: en ? 'Due' : '待复习', value: 'due' },
+          { label: en ? 'Flagged' : '红旗', value: 'flagged' },
+          { label: en ? 'Mastered' : '已掌握', value: 'mastered' },
+        ],
+      },
+    ],
+  }
+}
+
+// ── Native panel 1: Study Memory, Errors & Settings ─────────────────────────
+
+export function memoryPanelData(store, locale, scope = {}) {
   const en = isEn(locale)
   const stats = store.getStats()
+  const settings = store.getSettings()
+  const sessionStudyMode = store.isStudySession(scope?.sessionId)
   const rawContext = store.getLearnerContext()
   const contextText = rawContext
     ? shortText(rawContext.replace(/#{1,3}\s*/g, '').replace(/\n+/g, ' · '), 420)
@@ -310,11 +439,13 @@ export function memoryPanelData(store, locale) {
     icon: 'note',
   }))
 
+  const modeBadge = sessionStudyMode ? (en ? 'Active' : '学习中') : en ? 'Paused' : '本对话已暂停'
   const heroFallback = en
-    ? `${stats.activeMistakes} errors · ${stats.records} notes · ${stats.vocabCount} words`
-    : `待改错因 ${stats.activeMistakes} · 记录 ${stats.records} · 词本 ${stats.vocabCount}`
+    ? `${modeBadge} · ${stats.activeMistakes} errors · ${stats.records} notes · ${stats.vocabCount} words`
+    : `${modeBadge} · 待改 ${stats.activeMistakes} · 记录 ${stats.records} · 词 ${stats.vocabCount}`
   const heroSpans = en
     ? [
+        { text: `${modeBadge} · `, color: sessionStudyMode ? 'accent' : 'gray', weight: 'semibold' },
         { text: String(stats.activeMistakes), color: stats.activeMistakes > 0 ? 'amber' : 'gray', weight: 'semibold', mono: true },
         { text: ' errors · ', color: 'gray' },
         { text: String(stats.records), color: 'accent', weight: 'semibold', mono: true },
@@ -323,11 +454,12 @@ export function memoryPanelData(store, locale) {
         { text: ' words', color: 'gray' },
       ]
     : [
-        { text: '待改错因 ', color: 'gray' },
+        { text: `${modeBadge} · `, color: sessionStudyMode ? 'accent' : 'gray', weight: 'semibold' },
+        { text: '错因 ', color: 'gray' },
         { text: String(stats.activeMistakes), color: stats.activeMistakes > 0 ? 'amber' : 'gray', weight: 'semibold', mono: true },
         { text: ' · 记录 ', color: 'gray' },
         { text: String(stats.records), color: 'accent', weight: 'semibold', mono: true },
-        { text: ' · 词本 ', color: 'gray' },
+        { text: ' · 词 ', color: 'gray' },
         { text: String(stats.vocabCount), color: 'accent', weight: 'semibold', mono: true },
       ]
 
@@ -338,20 +470,29 @@ export function memoryPanelData(store, locale) {
     heroFallback,
     heroSpans,
     contextText,
-    pendingText:
-      stats.pendingReview > 0
+    pendingText: settings.auto_consolidate
+      ? stats.pendingReview > 0
         ? en
-          ? `${stats.pendingReview} new note(s) waiting to refresh`
+          ? `${stats.pendingReview} note(s) waiting for idle refresh`
           : `有 ${stats.pendingReview} 条新记录，空闲时会自动整理`
         : en
           ? 'Profile is up to date'
-          : '画像已是最新',
+          : '画像已是最新'
+      : en
+        ? 'Auto-refresh is off (zero background tokens)'
+        : '自动整理已关闭（不后台耗额度，需要时手动点）',
     mistakeItems,
     recordItems,
     mistakeForm: {
       title: '',
       subject: '',
       detail: '',
+    },
+    settingsForm: {
+      sessionStudyMode,
+      defaultStudyMode: settings.default_study_mode,
+      autoArchive: settings.auto_archive,
+      autoConsolidate: settings.auto_consolidate,
     },
   }
 }
@@ -400,15 +541,21 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
         {
           type: 'emptyState',
           icon: 'book',
-          title: en ? 'Auto-saved after practice' : '做完题会自动归档',
+          title: en ? 'Quiet until you need it' : '默认零打扰，随时记错题',
           message: en
-            ? 'Just practice in chat. Each finished turn saves mistakes and progress automatically — no forms to fill.'
-            : '正常在聊天里刷题、问错题就行，每轮聊完自动提炼错因和进度，不用自己填表。',
+            ? 'Background model calls are off by default. Tap Log error after a question, or turn on auto-archive in Settings below.'
+            : '后台自动调用默认关闭（不偷烧额度）。聊完题点「记错题」即可归档，也能在下面打开自动归档。',
           action: {
             label: en ? 'Archive this chat' : '整理刚才聊的题',
             icon: 'sparkle',
             action: 'archive-now',
           },
+        },
+        {
+          type: 'collapsible',
+          label: en ? 'Settings (study mode & auto-archive)' : '设置（学习模式与后台开关）',
+          expanded: false,
+          children: [buildSettingsForm(en)],
         },
         {
           type: 'collapsible',
@@ -513,7 +660,7 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
             children: [
               {
                 type: 'collapsible',
-                label: en ? 'Add a mistake' : '随手记一条错因',
+                label: en ? 'Add a mistake' : '手动补记一条',
                 expanded: false,
                 children: [buildMistakeForm(en)],
               },
@@ -521,7 +668,7 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
             ],
           },
           {
-            label: en ? 'Profile' : 'AI 眼里的你',
+            label: en ? 'Profile' : '画像',
             children: [
               {
                 type: 'stack',
@@ -541,7 +688,7 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
             ],
           },
           {
-            label: en ? 'Notes' : '最近记录',
+            label: en ? 'Notes' : '记录',
             children: [
               { type: 'list', items: { $: 'data.recordItems' } },
               {
@@ -557,20 +704,46 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
               },
             ],
           },
+          {
+            label: en ? 'Settings' : '设置',
+            children: [
+              buildSettingsForm(en),
+              {
+                type: 'text',
+                text: en
+                  ? 'Background tasks strip thinking tokens and skip casual chats.'
+                  : '后台任务自动关闭思考档位，并先用本地规则跳过闲聊和纯代码对话。',
+                tone: 'muted',
+                style: { size: 'caption' },
+              },
+            ],
+          },
         ],
       },
     ],
   }
 }
 
-// ── Native panel 2: Vocab Flashcards & AnkiDroid ────────────────────────────
+// ── Native panel 2: FSRS Flashcards, 5,000-word Library & Multi-app Import ──
 
 export function vocabPanelData(store, locale, uiState = {}) {
   const en = isEn(locale)
-  const { words, total, anki_summary: anki, anki_source: ankiSource } = store.listVocab({ limit: 40 })
-  const queueInfo = store.getFlashcardQueue({ preferredWord: uiState.currentWord || '' })
+  const settings = store.getSettings()
+  const stats = store.getStats()
+  const anki = store.listVocab({ limit: 1 }).anki_summary
+  const ankiSource = store.getAnkiSource()
+  const queueInfo = store.getFlashcardQueue({ preferredWord: uiState.currentWord || '', locale })
   const current = queueInfo.current
-  const revealed = Boolean(uiState.revealed)
+  const intervals = queueInfo.intervals
+  const progress = queueInfo.progress
+  const searchQuery = String(uiState.searchQuery || '')
+  const searchFilter = String(uiState.searchFilter || 'all')
+  const pageResult = store.queryVocab({
+    query: searchQuery,
+    filter: searchFilter,
+    page: Number(uiState.page) || 1,
+    pageSize: 20,
+  })
 
   const formatWordItem = (w) => ({
     title: shortText(w.word, 30),
@@ -579,75 +752,256 @@ export function vocabPanelData(store, locale, uiState = {}) {
         (en ? 'Tap to review' : '点一下切到闪卡'),
       60,
     ),
-    trailing: w.flagged ? (en ? 'Flag' : '红旗') : w.lapses > 0 ? (en ? `${w.lapses}x` : `忘${w.lapses}次`) : w.mastery > 0 ? (en ? 'OK' : '已熟') : '',
-    icon: w.flagged ? 'flag' : 'book',
+    trailing: w.flagged
+      ? en
+        ? 'Flag'
+        : '红旗'
+      : w.style_sample
+        ? en
+          ? 'Style'
+          : '样本'
+        : w.lapses > 0
+          ? en
+            ? `${w.lapses}x`
+            : `忘${w.lapses}次`
+          : (w.srs?.reps ?? w.mastery ?? 0) > 0
+            ? en
+              ? 'OK'
+              : '已学'
+            : '',
+    icon: w.flagged ? 'flag' : w.style_sample ? 'star' : 'book',
     tone: w.flagged ? 'warn' : undefined,
     action: { id: 'focus-word', args: { word: w.word } },
   })
 
+  const remainingToday = queueInfo.dueReviewCount + queueInfo.dueNewCount
+  const totalTodayTarget = Math.max(1, progress.todayReviewed + remainingToday)
+  const todayProgressValue = queueInfo.todayDone ? totalTodayTarget : progress.todayReviewed
+  const todayProgressLabel = en ? 'Today progress' : '今日进度'
+  const todayProgressCaption = en
+    ? `${progress.todayReviewed}/${totalTodayTarget} (${Math.round((todayProgressValue / totalTodayTarget) * 100)}%)`
+    : `${progress.todayReviewed}/${totalTodayTarget}`
+
+  const progressBandText = en
+    ? `Review ${queueInfo.dueReviewCount} · New ${queueInfo.dueNewCount} · Flag ${queueInfo.flaggedCount} · Streak ${progress.streak}d`
+    : `复习 ${queueInfo.dueReviewCount} · 新词 ${queueInfo.dueNewCount} · 红旗 ${queueInfo.flaggedCount} · 连胜 ${progress.streak}天`
+  const progressBandSpans = en
+    ? [
+        { text: 'Review ', color: 'gray' },
+        { text: String(queueInfo.dueReviewCount), color: 'teal', weight: 'semibold', mono: true },
+        { text: ' · New ', color: 'gray' },
+        { text: String(queueInfo.dueNewCount), color: 'blue', weight: 'semibold', mono: true },
+        { text: ' · Flag ', color: 'gray' },
+        { text: String(queueInfo.flaggedCount), color: 'amber', weight: 'semibold', mono: true },
+        { text: ' · Streak ', color: 'gray' },
+        { text: `${progress.streak}d`, color: 'green', weight: 'semibold', mono: true },
+      ]
+    : [
+        { text: '复习 ', color: 'gray' },
+        { text: String(queueInfo.dueReviewCount), color: 'teal', weight: 'semibold', mono: true },
+        { text: ' · 新词 ', color: 'gray' },
+        { text: String(queueInfo.dueNewCount), color: 'blue', weight: 'semibold', mono: true },
+        { text: ' · 红旗 ', color: 'gray' },
+        { text: String(queueInfo.flaggedCount), color: 'amber', weight: 'semibold', mono: true },
+        { text: ' · 连胜 ', color: 'gray' },
+        { text: `${progress.streak}天`, color: 'green', weight: 'semibold', mono: true },
+      ]
+
+  const isCurrentNew =
+    current &&
+    (current.srs?.state || 'new') === 'new' &&
+    (Number(current.srs?.reps ?? current.mastery) || 0) === 0 &&
+    (Number(current.srs?.lapses ?? current.lapses) || 0) === 0 &&
+    !current.last_reviewed_at
+  const retrText = queueInfo.currentRetr !== null ? `${queueInfo.currentRetr}%` : ''
+  const cardBadgeParts = []
+  const cardBadgeSpans = []
+  if (current) {
+    if (isCurrentNew) {
+      cardBadgeParts.push(en ? 'New card' : '新词')
+      cardBadgeSpans.push({ text: en ? 'New' : '新词', color: 'blue', weight: 'semibold', background: 'blue' })
+    } else {
+      const revLabel = en
+        ? retrText
+          ? `Review · R ${retrText}`
+          : 'Review'
+        : retrText
+          ? `复习 · 保持率 ${retrText}`
+          : '复习'
+      cardBadgeParts.push(revLabel)
+      const revColor = queueInfo.currentRetr !== null && queueInfo.currentRetr < 75 ? 'amber' : 'teal'
+      cardBadgeSpans.push({ text: revLabel, color: revColor, weight: 'semibold', background: revColor })
+    }
+    if (current.flagged) {
+      cardBadgeParts.push(en ? 'Flagged' : '红旗')
+      cardBadgeSpans.push({ text: ' · ', color: 'gray' })
+      cardBadgeSpans.push({ text: en ? 'Flagged' : '红旗', color: 'amber', weight: 'semibold', background: 'amber' })
+    }
+    if (current.style_sample) {
+      cardBadgeParts.push(en ? 'Style sample' : '风格样本')
+      cardBadgeSpans.push({ text: ' · ', color: 'gray' })
+      cardBadgeSpans.push({ text: en ? 'Style' : '★ 风格样本', color: 'violet', weight: 'semibold', background: 'violet' })
+    }
+  }
+  const cardBadgeText = cardBadgeParts.join(' · ') || (en ? 'Flashcard' : '闪卡')
+
+  const rawHook = current && current.mnemonic ? shortText(current.mnemonic, 160) : ''
+  const cardMnemonic = rawHook
+    ? en
+      ? `Hook: ${rawHook}`
+      : `记忆钩子：${rawHook}`
+    : en
+      ? 'No hook yet. Tap Flag below or write your own.'
+      : '暂无钩子，可点下方「🚩 换助记」或折叠栏自己写一条。'
+  const cardMnemonicSpans = rawHook
+    ? [
+        {
+          text: en ? 'Hook ' : '记忆钩子 ',
+          color: current?.mnemonic_source === 'user' ? 'green' : 'accent',
+          weight: 'semibold',
+          background: current?.mnemonic_source === 'user' ? 'green' : 'accent',
+        },
+        { text: ` ${rawHook}`, weight: 'medium' },
+      ]
+    : [{ text: cardMnemonic, color: 'gray' }]
+
+  const cardIntervals = intervals
+    ? en
+      ? `Again ${intervals.again} · Hard ${intervals.hard} · Good ${intervals.good} · Easy ${intervals.easy}`
+      : `忘了 ${intervals.again} · 模糊 ${intervals.hard} · 认识 ${intervals.good} · 太简单 ${intervals.easy}`
+    : ''
+  const cardIntervalsSpans = intervals
+    ? en
+      ? [
+          { text: 'Again ', color: 'red', weight: 'semibold' },
+          { text: intervals.again, color: 'red', mono: true },
+          { text: ' · Hard ', color: 'amber', weight: 'semibold' },
+          { text: intervals.hard, color: 'amber', mono: true },
+          { text: ' · Good ', color: 'teal', weight: 'semibold' },
+          { text: intervals.good, color: 'teal', mono: true },
+          { text: ' · Easy ', color: 'green', weight: 'semibold' },
+          { text: intervals.easy, color: 'green', mono: true },
+        ]
+      : [
+          { text: '忘了 ', color: 'red', weight: 'semibold' },
+          { text: intervals.again, color: 'red', mono: true },
+          { text: ' · 模糊 ', color: 'amber', weight: 'semibold' },
+          { text: intervals.hard, color: 'amber', mono: true },
+          { text: ' · 认识 ', color: 'teal', weight: 'semibold' },
+          { text: intervals.good, color: 'teal', mono: true },
+          { text: ' · 太简单 ', color: 'green', weight: 'semibold' },
+          { text: intervals.easy, color: 'green', mono: true },
+        ]
+    : []
+
   const cardProgress = en
-    ? `Due ${queueInfo.dueCount} · Familiar ${queueInfo.masteredCount} · Flag ${queueInfo.flaggedCount}`
-    : `待背 ${queueInfo.dueCount} · 已熟 ${queueInfo.masteredCount} · 红旗 ${queueInfo.flaggedCount}`
+    ? `Due ${queueInfo.dueCount} · Learned ${queueInfo.masteredCount} · Flag ${queueInfo.flaggedCount} · Total ${queueInfo.total}`
+    : `待背 ${queueInfo.dueCount} · 已熟 ${queueInfo.masteredCount} · 红旗 ${queueInfo.flaggedCount} · 共 ${queueInfo.total}`
+
+  const pageSummary = en
+    ? `Page ${pageResult.page}/${pageResult.totalPages} · ${pageResult.totalFiltered} match(es) of ${pageResult.totalAll}`
+    : `第 ${pageResult.page} / ${pageResult.totalPages} 页 · 筛选 ${pageResult.totalFiltered} / 共 ${pageResult.totalAll} 词`
 
   const ankiBanner = anki
     ? en
       ? `Suggested new limit: ${anki.recommended_new_limit}/day. ${anki.reason}`
       : anki.reason
     : en
-      ? 'Sync once to get tomorrow’s suggested new-card limit and stubborn words.'
-      : '连上 AnkiDroid 后自动算出明日新词上限和总忘词。'
+      ? 'Works fully offline without Anki. Link AnkiDroid only if you want two-way sync.'
+      : '不装 Anki 也能独立完整使用。仅在需要双向联动时连接 AnkiDroid。'
 
   const ankiSourceLine = ankiSource?.path
     ? en
-      ? `Linked: ${ankiSource.label || ankiSource.path} · Synced ${String(ankiSource.synced_at || '').slice(5, 16).replace('T', ' ')}`
+      ? `Linked: ${ankiSource.label || ankiSource.path} · ${String(ankiSource.synced_at || '').slice(5, 16).replace('T', ' ')}`
       : `已直连：${ankiSource.label || ankiSource.path} · ${String(ankiSource.synced_at || '').slice(5, 16).replace('T', ' ')}`
     : ''
 
+  const retentionText = progress.retentionPercent !== null ? `${progress.retentionPercent}%` : '—'
+  const trendSum = progress.trend7d.reduce((a, b) => a + b, 0)
+  const fsrsRetentionStr = settings.fsrs_retention.toFixed(2)
+  const pacingSummary = en
+    ? `Current pacing: ${settings.daily_new_limit} new/day (today cap ${progress.effectiveNewLimit}) · ${Math.round(settings.fsrs_retention * 100)}% target retention`
+    : `当前节奏：每日 ${settings.daily_new_limit} 新词（今日上限 ${progress.effectiveNewLimit}）· 目标保留率 ${Math.round(settings.fsrs_retention * 100)}%`
+
+  const doneSummary = en
+    ? `Reviewed ${progress.todayReviewed} today (${progress.todayNewLearned} new) · ${queueInfo.totalNewCount} unseen left`
+    : `今日已完成 ${progress.todayReviewed} 次复习（含新词 ${progress.todayNewLearned}）· 词库余 ${queueInfo.totalNewCount} 未学新词`
+
   return {
-    totalWords: total,
+    totalWords: stats.vocabCount,
     flaggedCount: queueInfo.flaggedCount,
     dueCount: queueInfo.dueCount,
     masteredCount: queueInfo.masteredCount,
+    todayProgressValue,
+    todayProgressMax: totalTodayTarget,
+    todayProgressLabel,
+    todayProgressCaption,
+    progressBandText,
+    progressBandSpans,
     cardProgress,
+    cardBadgeText,
+    cardBadgeSpans,
     cardWord: current ? shortText(current.word, 60) : '',
-    cardMeaning: current ? shortText(current.meaning || (en ? '(No meaning yet)' : '还没填释义，点下面可改助记'), 180) : '',
-    cardMnemonic:
-      current && current.mnemonic
-        ? en
-          ? `Hook: ${shortText(current.mnemonic, 160)}`
-          : `助记：${shortText(current.mnemonic, 160)}`
-        : en
-          ? 'Tap Flag below if you want a sharper memory hook.'
-          : '记不住就点「🚩 换助记」，帮你换个更好记的角度。',
-    cardStatus: current && revealed ? (current.flagged ? (en ? 'Flagged' : '已标红旗') : current.lapses > 0 ? (en ? `Forgot ${current.lapses}x` : `忘过 ${current.lapses} 次`) : '') : '',
+    cardMeaning: current ? shortText(current.meaning || (en ? '(No meaning yet)' : '还没填释义，点「🚩 换助记」补一条'), 180) : '',
+    cardMnemonic,
+    cardMnemonicSpans,
+    cardIntervals,
+    cardIntervalsSpans,
+    streakValue: en ? `${progress.streak}d` : `${progress.streak} 天`,
+    streakCaption: en ? 'Daily streak' : '连续打卡',
+    retentionValue: retentionText,
+    retentionCaption: progress.totalReviewed30d > 0 ? (en ? `${progress.totalReviewed30d} reviews (30d)` : `近 30 天 ${progress.totalReviewed30d} 次`) : en ? 'No reviews yet' : '暂无记录',
+    trend7d: progress.trend7d,
+    trend7dValue: String(trendSum),
+    trend7dCaption: en ? 'Reviews in last 7d' : '近 7 天累计复习',
+    doneSummary,
+    pacingSummary,
+    pageSummary,
     heroLeftLabel: anki ? (en ? 'New limit' : '明日新词上限') : en ? 'Due' : '待复习',
     heroLeftValue: anki ? String(anki.recommended_new_limit) : String(queueInfo.dueCount),
     heroRightLabel: en ? 'Total words' : '词本总数',
-    heroRightValue: String(total),
+    heroRightValue: String(stats.vocabCount),
     heroRightCaption: en ? `${queueInfo.flaggedCount} flagged` : `红旗 ${queueInfo.flaggedCount} 词`,
     ankiBanner: shortText(ankiBanner, 180),
     ankiSourceLine: shortText(ankiSourceLine, 140),
     ankiHint: shortText(uiState.ankiHint || '', 180),
-    wordItems: words.map(formatWordItem),
+    wordItems: pageResult.items.map(formatWordItem),
     tipText: en
-      ? 'Copy TSV and import in AnkiDroid with "update existing notes" to keep review history.'
-      : '点「复制 TSV 导回」保存为 .tsv，在 AnkiDroid 选「按首列更新现有笔记」导入，不丢复习进度。',
+      ? 'Supports Anki .colpkg/.tsv, MoMo, Bubei, Eudic, Shanbay, and Baicizhan exports (up to 5,000 words).'
+      : '支持 Anki（.colpkg/.apkg/.tsv）及墨墨、不背单词、欧路、扇贝、百词斩 TXT/CSV 词表（上限 5,000 词）。',
     packForm: {
       pack: uiState.selectedPack || 'cet',
+      batch: uiState.selectedBatch || '30',
     },
     addWordForm: {
       word: '',
       meaning: '',
       mnemonic: '',
     },
+    editHookForm: {
+      mnemonic: current?.mnemonic || '',
+    },
+    fsrsForm: {
+      dailyNewLimit: ['10', '20', '30', '50'].includes(String(settings.daily_new_limit))
+        ? String(settings.daily_new_limit)
+        : '20',
+      fsrsRetention: ['0.85', '0.90', '0.95'].includes(fsrsRetentionStr) ? fsrsRetentionStr : '0.90',
+    },
+    searchForm: {
+      query: searchQuery,
+      filter: searchFilter,
+    },
+    ankiPathForm: {
+      path: settings.anki_custom_path || '',
+    },
   }
 }
 
 function legacyVocabView(en, canPick) {
   const actionItems = [{ label: en ? 'Connect Anki' : '连 AnkiDroid', icon: 'repeat', action: 'sync-anki' }]
-  if (canPick) actionItems.push({ label: en ? 'Pick file' : '选文件导入', icon: 'download', action: 'pick-anki' })
+  if (canPick) actionItems.push({ label: en ? 'Import list' : '导入词表', icon: 'download', action: 'pick-anki' })
   actionItems.push(
-    { label: en ? 'Rewrite flags' : '重写红旗助记', icon: 'sparkle', action: 'rewrite-flags' },
+    { label: en ? 'Export TSV' : '导出 TSV', icon: 'save', action: 'export-tsv-file' },
     { label: en ? 'Copy TSV' : '复制 TSV', icon: 'copy', action: 'copy-tsv' },
   )
   return {
@@ -667,86 +1021,98 @@ function legacyVocabView(en, canPick) {
   }
 }
 
+function buildHintCard(en, uiState) {
+  if (!uiState?.ankiHint) return []
+  return [
+    {
+      type: 'stack',
+      style: { card: 'surface', padding: 'M', gap: 'S' },
+      children: [
+        {
+          type: 'text',
+          text: en ? 'Why auto-scan missed' : '没扫到，原因在这里',
+          style: { size: 'body', weight: 'semibold' },
+        },
+        {
+          type: 'text',
+          text: { $: 'data.ankiHint' },
+          tone: 'muted',
+          style: { size: 'caption' },
+        },
+      ],
+    },
+  ]
+}
+
 function buildAnkiTabChildren(store, en, canPick, uiState) {
   const stats = store.getStats()
   const isLinked = stats.ankiImported || Boolean(stats.ankiSourcePath)
-  const hintNode = uiState?.ankiHint
+  const hintNode = buildHintCard(en, uiState)
+
+  const localExportActions = [
+    { label: en ? 'Export TSV' : '导出 TSV 文件', icon: 'save', action: 'export-tsv-file' },
+    { label: en ? 'Copy TSV' : '复制 TSV', icon: 'copy', action: 'copy-tsv' },
+  ]
+
+  const ankiActions = [
+    { label: en ? 'Sync AnkiDroid' : isLinked ? '同步 AnkiDroid' : '一键连 AnkiDroid', icon: 'refresh', action: 'sync-anki' },
+  ]
+  if (canPick) ankiActions.push({ label: en ? 'Import file' : '导入词表/备份', icon: 'download', action: 'pick-anki' })
+
+  const ankiHeaderNodes = isLinked
     ? [
+        {
+          type: 'row',
+          style: { columns: [1, 1], gap: 'M' },
+          children: [
+            {
+              type: 'stack',
+              style: { card: 'tinted', background: 'accent', padding: 'M' },
+              children: [
+                {
+                  type: 'metric',
+                  label: { $: 'data.heroLeftLabel' },
+                  value: { $: 'data.heroLeftValue' },
+                  style: { size: 'title', weight: 'semibold', color: 'accent' },
+                },
+              ],
+            },
+            {
+              type: 'stack',
+              style: { card: 'outlined', padding: 'M' },
+              children: [
+                {
+                  type: 'metric',
+                  label: { $: 'data.heroRightLabel' },
+                  value: { $: 'data.heroRightValue' },
+                  caption: { $: 'data.heroRightCaption' },
+                  style: { size: 'title', weight: 'semibold' },
+                },
+              ],
+            },
+          ],
+        },
         {
           type: 'stack',
           style: { card: 'surface', padding: 'M', gap: 'S' },
           children: [
-            {
-              type: 'text',
-              text: en ? 'Why auto-scan missed' : '没扫到，原因在这里',
-              style: { size: 'body', weight: 'semibold' },
-            },
-            {
-              type: 'text',
-              text: { $: 'data.ankiHint' },
-              tone: 'muted',
-              style: { size: 'caption' },
-            },
+            { type: 'text', text: { $: 'data.ankiBanner' }, style: { size: 'caption' } },
+            ...(stats.ankiSourcePath
+              ? [{ type: 'text', text: { $: 'data.ankiSourceLine' }, tone: 'muted', style: { size: 'caption' } }]
+              : []),
           ],
         },
       ]
-    : []
-
-  if (isLinked) {
-    const actions = [{ label: en ? 'Sync AnkiDroid' : '同步 AnkiDroid', icon: 'refresh', action: 'sync-anki' }]
-    if (canPick) actions.push({ label: en ? 'Pick file' : '手动选文件', icon: 'download', action: 'pick-anki' })
-    actions.push({ label: en ? 'Copy TSV' : '复制 TSV 导回', icon: 'copy', action: 'copy-tsv' })
-    return [
-      {
-        type: 'row',
-        style: { columns: [1, 1], gap: 'M' },
-        children: [
-          {
-            type: 'stack',
-            style: { card: 'tinted', background: 'accent', padding: 'M' },
-            children: [
-              {
-                type: 'metric',
-                label: { $: 'data.heroLeftLabel' },
-                value: { $: 'data.heroLeftValue' },
-                style: { size: 'title', weight: 'semibold', color: 'accent' },
-              },
-            ],
-          },
-          {
-            type: 'stack',
-            style: { card: 'outlined', padding: 'M' },
-            children: [
-              {
-                type: 'metric',
-                label: { $: 'data.heroRightLabel' },
-                value: { $: 'data.heroRightValue' },
-                caption: { $: 'data.heroRightCaption' },
-                style: { size: 'title', weight: 'semibold' },
-              },
-            ],
-          },
-        ],
-      },
-      {
-        type: 'stack',
-        style: { card: 'surface', padding: 'M', gap: 'S' },
-        children: [
-          { type: 'text', text: { $: 'data.ankiBanner' }, style: { size: 'caption' } },
-          ...(stats.ankiSourcePath
-            ? [{ type: 'text', text: { $: 'data.ankiSourceLine' }, tone: 'muted', style: { size: 'caption' } }]
-            : []),
-        ],
-      },
-      { type: 'actions', items: actions },
-      ...hintNode,
-      { type: 'text', text: { $: 'data.tipText' }, tone: 'muted', style: { size: 'caption' } },
-    ]
-  }
-
-  const actions = [{ label: en ? 'Connect AnkiDroid' : '一键连 AnkiDroid', icon: 'repeat', action: 'sync-anki' }]
-  actions.push({ label: en ? 'Copy TSV' : '复制词本 TSV', icon: 'copy', action: 'copy-tsv' })
-  if (canPick) actions.push({ label: en ? 'Pick file' : '手动选文件', icon: 'download', action: 'pick-anki' })
+    : [
+        {
+          type: 'text',
+          text: en
+            ? 'Optional: sync with AnkiDroid or import TXT/CSV/TSV word lists from MoMo, Bubei, Eudic, Shanbay, or Baicizhan.'
+            : '可选：不装 Anki 也能独立完整使用。需要迁移或联动时，可导入墨墨、不背、欧路、扇贝、百词斩词表或直连 AnkiDroid。',
+          tone: 'muted',
+          style: { size: 'caption' },
+        },
+      ]
 
   return [
     {
@@ -755,27 +1121,56 @@ function buildAnkiTabChildren(store, en, canPick, uiState) {
       children: [
         {
           type: 'text',
-          text: en ? 'Offline commute or multi-device sync?' : '想地铁离线刷、或者跨设备同步？',
+          text: en ? 'Offline FSRS pacing' : '纯本地 FSRS 节奏设置',
           style: { size: 'body', weight: 'semibold' },
         },
         {
           type: 'text',
-          text: en
-            ? 'Install the free open-source AnkiDroid app, copy this deck over as TSV, and link it back anytime for one-tap sync.'
-            : '装个免费开源的 AnkiDroid，点下面把词本导过去就能离线刷；后面点「一键连 AnkiDroid」，自动互相同步复习记录和红旗词。',
+          text: { $: 'data.pacingSummary' },
           tone: 'muted',
           style: { size: 'caption' },
         },
+        buildFsrsSettingsForm(en),
       ],
     },
-    { type: 'actions', items: actions },
-    ...hintNode,
+    { type: 'actions', items: localExportActions },
+    { type: 'divider', size: 'S' },
     {
-      type: 'text',
-      text: en ? 'Reads a temp snapshot only; never touches your original deck.' : '只读临时副本，不会改坏原牌库；数据全在手机本地。',
-      tone: 'muted',
-      style: { size: 'caption' },
+      type: 'stack',
+      style: { card: 'outlined', padding: 'M', gap: 'S' },
+      children: [
+        {
+          type: 'text',
+          text: en ? 'Link AnkiDroid / Import lists' : '联动 AnkiDroid / 导入其他背词软件',
+          style: { size: 'body', weight: 'semibold' },
+        },
+        ...ankiHeaderNodes,
+        { type: 'actions', items: ankiActions },
+        ...hintNode,
+      ],
     },
+    {
+      type: 'collapsible',
+      label: en ? 'Custom Anki path' : '自定义 Anki 扫盘路径',
+      expanded: false,
+      children: [
+        {
+          type: 'form',
+          submit: 'save-anki-path',
+          submitLabel: en ? 'Save path' : '记住路径',
+          children: [
+            {
+              type: 'textField',
+              label: en ? 'Folder or file path' : '目录或备份文件路径',
+              bind: 'data.ankiPathForm.path',
+              placeholder: '/sdcard/Download/Anki',
+              maxLength: 240,
+            },
+          ],
+        },
+      ],
+    },
+    { type: 'text', text: { $: 'data.tipText' }, tone: 'muted', style: { size: 'caption' } },
   ]
 }
 
@@ -790,10 +1185,8 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
 
   if (store && isVocabEmpty(store)) {
     const ankiActions = [{ label: en ? 'Connect AnkiDroid' : '一键连 AnkiDroid', icon: 'repeat', action: 'sync-anki' }]
-    if (canPick) ankiActions.push({ label: en ? 'Pick file' : '手动选文件', icon: 'download', action: 'pick-anki' })
-    const hintNode = uiState?.ankiHint
-      ? [{ type: 'text', text: { $: 'data.ankiHint' }, tone: 'muted', style: { size: 'caption' } }]
-      : []
+    if (canPick) ankiActions.push({ label: en ? 'Import list' : '导入词表/备份', icon: 'download', action: 'pick-anki' })
+    const hintNode = buildHintCard(en, uiState)
 
     return {
       v: 2,
@@ -813,14 +1206,14 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
             {
               type: 'text',
               text: en
-                ? 'Imports locally in a second with zero tokens. Or add your own terms below.'
-                : '本地秒导入，不耗额度；也能在下面自己加任意学科词条。',
+                ? '4 packs x 500 words (FSRS v4.5 scheduling). Start with 30 words locally, zero tokens.'
+                : '4 套共 2,000 真实高频词，内置 FSRS 记忆算法，建议先领 30 词开背。',
               tone: 'muted',
               style: { size: 'caption' },
             },
           ],
         },
-        buildPackForm(en, caps?.locale, en ? 'Import & start' : '导入并开背'),
+        buildPackForm(en, caps?.locale, en ? 'Import & start' : '领词开背'),
         {
           type: 'collapsible',
           label: en ? 'Add your own term' : '自己加词条',
@@ -829,17 +1222,10 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
         },
         {
           type: 'collapsible',
-          label: en ? 'Already use AnkiDroid?' : '已有 AnkiDroid？一键直连',
+          label: en ? 'Import from Anki / MoMo / Eudic' : '已有 Anki 或其他背词软件？',
           expanded: Boolean(uiState?.ankiHint),
           children: [
-            {
-              type: 'text',
-              text: en
-                ? 'Auto-scans your AnkiDroid folder or latest backup read-only.'
-                : '自动扫描手机里的 AnkiDroid 库或最新备份，只读同步。',
-              tone: 'muted',
-              style: { size: 'caption' },
-            },
+            { type: 'text', text: { $: 'data.tipText' }, tone: 'muted', style: { size: 'caption' } },
             { type: 'actions', items: ankiActions },
             ...hintNode,
           ],
@@ -850,56 +1236,206 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
 
   const revealed = Boolean(uiState?.revealed)
   const stats = store ? store.getStats() : { flaggedWords: 0 }
+  const queueInfo = store ? store.getFlashcardQueue({ preferredWord: uiState?.currentWord || '', locale: caps?.locale }) : null
+  const todayDone = Boolean(queueInfo?.todayDone)
+  const hasUndo = Boolean(queueInfo?.progress?.hasUndo)
+  const hasUnseen = (queueInfo?.totalNewCount || 0) > 0
+  const isStyleSample = Boolean(queueInfo?.current?.style_sample)
 
-  const flashcardChildren = [
-    {
-      type: 'text',
-      text: { $: 'data.cardProgress' },
-      tone: 'muted',
-      style: { size: 'caption', align: 'center' },
-    },
-    { type: 'spacer', size: 'S' },
-    {
-      type: 'text',
-      text: { $: 'data.cardWord' },
-      style: { size: 'display', weight: 'bold', align: 'center', maxLines: 2 },
-    },
-  ]
-
-  if (revealed) {
-    flashcardChildren.push(
-      { type: 'divider', size: 'S' },
+  const progressBandNode = {
+    type: 'stack',
+    style: { card: 'surface', padding: 'M', gap: 'S' },
+    children: [
       {
-        type: 'text',
-        text: { $: 'data.cardMeaning' },
-        style: { size: 'subtitle', weight: 'medium', align: 'center', maxLines: 4 },
+        type: 'progress',
+        value: { $: 'data.todayProgressValue' },
+        max: { $: 'data.todayProgressMax' },
+        label: { $: 'data.todayProgressLabel' },
+        caption: { $: 'data.todayProgressCaption' },
+        tone: 'info',
       },
       {
         type: 'text',
-        text: { $: 'data.cardMnemonic' },
-        tone: 'muted',
-        style: { size: 'body', align: 'center', maxLines: 4 },
+        text: { $: 'data.progressBandText' },
+        spans: { $: 'data.progressBandSpans' },
+        style: { size: 'caption', align: 'center' },
       },
-    )
+    ],
+  }
+
+  let cardTabChildren
+  if (todayDone) {
+    const doneActions = []
+    if (hasUnseen) {
+      doneActions.push({ label: en ? 'Practice +10 new' : '加练 10 个新词', icon: 'add', action: 'boost-new-quota' })
+    }
+    if (hasUndo) {
+      doneActions.push({ label: en ? 'Undo last' : '撤销上一张', icon: 'history', action: 'undo-review' })
+    }
+    doneActions.push({ label: en ? 'Story quiz' : '难词编段子', icon: 'chat', action: 'story-quiz' })
+
+    cardTabChildren = [
+      progressBandNode,
+      {
+        type: 'stack',
+        style: { card: 'tinted', background: 'accent', padding: 'L', gap: 'M' },
+        children: [
+          {
+            type: 'text',
+            text: en ? 'All caught up today!' : '今日背词打卡完成！',
+            style: { size: 'title', weight: 'bold', align: 'center' },
+          },
+          {
+            type: 'text',
+            text: { $: 'data.doneSummary' },
+            tone: 'muted',
+            style: { size: 'caption', align: 'center' },
+          },
+          {
+            type: 'row',
+            style: { columns: [1, 2], gap: 'M', align: 'center' },
+            children: [
+              {
+                type: 'progress',
+                shape: 'ring',
+                value: 100,
+                max: 100,
+                tone: 'good',
+                label: en ? 'Today' : '今日完成',
+              },
+              {
+                type: 'metric',
+                label: en ? 'Last 7 days' : '近 7 天背词',
+                value: { $: 'data.trend7dValue' },
+                caption: { $: 'data.trend7dCaption' },
+                tone: 'good',
+                trend: { $: 'data.trend7d' },
+              },
+            ],
+          },
+          {
+            type: 'row',
+            style: { columns: [1, 1], gap: 'M' },
+            children: [
+              {
+                type: 'metric',
+                label: { $: 'data.streakCaption' },
+                value: { $: 'data.streakValue' },
+                tone: 'good',
+              },
+              {
+                type: 'metric',
+                label: en ? '30d retention' : '近期保留率',
+                value: { $: 'data.retentionValue' },
+                caption: { $: 'data.retentionCaption' },
+                tone: 'info',
+              },
+            ],
+          },
+        ],
+      },
+      { type: 'actions', items: doneActions.slice(0, 4) },
+    ]
   } else {
-    flashcardChildren.push(
+    const flashcardChildren = [
+      {
+        type: 'text',
+        text: { $: 'data.cardBadgeText' },
+        spans: { $: 'data.cardBadgeSpans' },
+        style: { size: 'caption', align: 'center' },
+      },
       { type: 'spacer', size: 'S' },
       {
         type: 'text',
-        text: en ? 'Recall the meaning, then flip.' : '先想一想意思，再点下面翻面。',
-        tone: 'muted',
-        style: { size: 'caption', align: 'center' },
+        text: { $: 'data.cardWord' },
+        style: { size: 'display', weight: 'bold', align: 'center', maxLines: 2 },
       },
-    )
-  }
+    ]
 
-  const cardActions = revealed
-    ? [
-        { label: en ? 'Got it' : '认识', icon: 'check', action: 'card-know' },
-        { label: en ? 'Forgot' : '忘了', icon: 'replay', action: 'card-forgot' },
-        { label: en ? '🚩 New hook' : '🚩 换助记', icon: 'flag', action: 'card-flag-rewrite' },
-      ]
-    : [{ label: en ? 'Show meaning' : '看释义', icon: 'read', action: 'reveal-card' }]
+    if (revealed) {
+      flashcardChildren.push(
+        { type: 'divider', size: 'S' },
+        {
+          type: 'text',
+          text: { $: 'data.cardMeaning' },
+          style: { size: 'subtitle', weight: 'semibold', align: 'center', maxLines: 4 },
+        },
+        {
+          type: 'stack',
+          style: { card: 'surface', padding: 'M', gap: 'S' },
+          children: [
+            {
+              type: 'text',
+              text: { $: 'data.cardMnemonic' },
+              spans: { $: 'data.cardMnemonicSpans' },
+              style: { size: 'body', align: 'start', maxLines: 5 },
+            },
+          ],
+        },
+        {
+          type: 'text',
+          text: { $: 'data.cardIntervals' },
+          spans: { $: 'data.cardIntervalsSpans' },
+          style: { size: 'caption', align: 'center' },
+        },
+      )
+    } else {
+      flashcardChildren.push(
+        { type: 'spacer', size: 'M' },
+        {
+          type: 'text',
+          text: en ? 'Recall the meaning, then flip.' : '先想一想意思，再点下面翻面。',
+          tone: 'muted',
+          style: { size: 'caption', align: 'center' },
+        },
+      )
+    }
+
+    const cardActions = revealed
+      ? [
+          { label: en ? 'Again' : '忘了', icon: 'replay', action: 'card-again' },
+          { label: en ? 'Hard' : '模糊', icon: 'clock', action: 'card-hard' },
+          { label: en ? 'Good' : '认识', icon: 'check', action: 'card-good' },
+          { label: en ? 'Easy' : '太简单', icon: 'bolt', action: 'card-easy' },
+        ]
+      : [{ label: en ? 'Show meaning' : '看释义', icon: 'read', action: 'reveal-card' }]
+
+    const utilityActions = []
+    if (revealed) {
+      utilityActions.push({ label: en ? '🚩 New hook' : '🚩 换助记', icon: 'flag', action: 'card-flag-rewrite' })
+      utilityActions.push({
+        label: isStyleSample ? (en ? '★ Style saved' : '★ 已设风格样本') : en ? 'Save as style' : '设为风格参考',
+        icon: 'star',
+        action: 'toggle-style-sample',
+      })
+    }
+    if (hasUndo) {
+      utilityActions.push({ label: en ? 'Undo last' : '撤销上一张', icon: 'history', action: 'undo-review' })
+    }
+
+    cardTabChildren = [
+      progressBandNode,
+      {
+        type: 'stack',
+        style: { card: 'tinted', background: 'accent', padding: 'L', gap: 'M' },
+        children: flashcardChildren,
+      },
+      { type: 'actions', items: cardActions },
+      ...(utilityActions.length > 0 ? [{ type: 'actions', items: utilityActions.slice(0, 4) }] : []),
+      {
+        type: 'collapsible',
+        label: en ? 'Edit hook & card actions' : '编辑钩子与卡片操作',
+        expanded: false,
+        children: [
+          buildEditHookForm(en),
+          {
+            type: 'actions',
+            items: [{ label: en ? 'Delete word' : '从词本删除', icon: 'delete', action: 'delete-word' }],
+          },
+        ],
+      },
+    ]
+  }
 
   const libraryActions = []
   if (stats.flaggedWords > 0) {
@@ -918,18 +1454,21 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
         items: [
           {
             label: en ? 'Cards' : '闪卡',
-            children: [
-              {
-                type: 'stack',
-                style: { card: 'tinted', background: 'accent', padding: 'L', gap: 'M' },
-                children: flashcardChildren,
-              },
-              { type: 'actions', items: cardActions },
-            ],
+            children: cardTabChildren,
           },
           {
-            label: en ? 'Deck' : '词库与加词',
+            label: en ? 'Deck' : '词库与搜索',
             children: [
+              buildSearchForm(en),
+              { type: 'text', text: { $: 'data.pageSummary' }, tone: 'muted', style: { size: 'caption' } },
+              { type: 'list', items: { $: 'data.wordItems' } },
+              {
+                type: 'actions',
+                items: [
+                  { label: en ? 'Prev page' : '上一页', icon: 'collapse', action: 'vocab-prev-page' },
+                  { label: en ? 'Next page' : '下一页', icon: 'expand', action: 'vocab-next-page' },
+                ],
+              },
               {
                 type: 'collapsible',
                 label: en ? 'Add a word' : '手动加词条',
@@ -938,16 +1477,20 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
               },
               {
                 type: 'collapsible',
-                label: en ? 'Import word pack' : '导入内置词包',
+                label: en ? 'More from packs' : '续领内置词包',
                 expanded: false,
-                children: [buildPackForm(en, caps?.locale, en ? 'Import pack' : '导入词包')],
+                children: [buildPackForm(en, caps?.locale, en ? 'Add batch' : '领取这一批')],
               },
-              { type: 'actions', items: libraryActions },
-              { type: 'list', items: { $: 'data.wordItems' } },
+              {
+                type: 'collapsible',
+                label: en ? 'Batch tools' : '批量操作',
+                expanded: false,
+                children: [{ type: 'actions', items: libraryActions }],
+              },
             ],
           },
           {
-            label: en ? 'Anki' : 'Anki 同步',
+            label: en ? 'Data & Sync' : '数据与同步',
             children: buildAnkiTabChildren(store || { getStats: () => ({ ankiImported: false, ankiSourcePath: null }) }, en, canPick, uiState),
           },
         ],

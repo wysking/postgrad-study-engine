@@ -1,148 +1,137 @@
 /**
- * Built-in high-frequency word packs for zero-token instant local import.
- * Generic public definitions and short Chinese memory hooks only.
+ * Lazy-loaded high-frequency word packs (4 packs x 500 words = 2,000 words).
+ * Stored as standalone JSON files under ./packs/ to keep startup memory minimal.
  */
+import { readFileSync } from 'node:fs'
 
-export const WORD_PACKS = Object.freeze([
-  {
+export const WORD_PACK_META = Object.freeze([
+  Object.freeze({
     id: 'cet',
-    label: { zh: '四六级高频', en: 'CET-4/6 Core' },
-    description: { zh: '阅读与听力常考的 25 个基础高频词', en: '25 core high-frequency words' },
-    words: Object.freeze([
-      { word: 'abandon', meaning: '放弃；遗弃', mnemonic: 'a + bandon(控制) -> 不再控制，就是放弃' },
-      { word: 'abundant', meaning: '丰富的；充裕的', mnemonic: '谐音“阿帮他”，帮他很多，说明资源丰富' },
-      { word: 'adapt', meaning: '适应；改编', mnemonic: 'a + apt(合适的) -> 变得合适，就是适应' },
-      { word: 'adequate', meaning: '足够的；适当的', mnemonic: '谐音“俺的快特”，数量够快够特别，挺充足' },
-      { word: 'advocate', meaning: '提倡；拥护者', mnemonic: 'ad + voc(喊) + ate -> 大声为它呐喊，提倡' },
-      { word: 'alternative', meaning: '替代的；备选方案', mnemonic: 'alter(改变) -> 换一个选择，替代方案' },
-      { word: 'ambiguous', meaning: '模棱两可的；含糊的', mnemonic: 'ambi(两边) -> 两边都能说得通，意思含糊' },
-      { word: 'anticipate', meaning: '预期；预料', mnemonic: 'anti(提前) + cip(拿) -> 提前拿在心里，预料到' },
-      { word: 'apparent', meaning: '明显的；表面的', mnemonic: 'appear(出现) -> 摆在眼前出现了，很明显' },
-      { word: 'approach', meaning: '靠近；方法', mnemonic: 'ap + proach(接近) -> 走近问题，也就有了方法' },
-      { word: 'arbitrary', meaning: '随意的；武断的', mnemonic: '谐音“阿比追你”，没理由地乱追，太随意' },
-      { word: 'assess', meaning: '评估；评定', mnemonic: 'as + sess(坐) -> 坐下来好好衡量，就是评估' },
-      { word: 'assume', meaning: '假定；承担', mnemonic: 'as + sume(拿) -> 先把前提拿来用，假定如此' },
-      { word: 'attribute', meaning: '归因于；属性', mnemonic: 'at + tribute(贡献) -> 把功劳算在某人头上' },
-      { word: 'available', meaning: '可用的；有空的', mnemonic: 'avail(有用) + able -> 能派上用场的，可用的' },
-      { word: 'beneficial', meaning: '有益的；有利的', mnemonic: 'bene(好) + fic(做) -> 做了有好处的' },
-      { word: 'clarify', meaning: '澄清；阐明', mnemonic: 'clar(清楚) + ify(使) -> 把事说清楚，澄清' },
-      { word: 'coherent', meaning: '连贯的；条理清晰的', mnemonic: 'co(一起) + here(粘) -> 逻辑粘在一起，很连贯' },
-      { word: 'compatible', meaning: '兼容的；合得来的', mnemonic: 'com(共同) + pat(承受) -> 能一起扛住，合拍兼容' },
-      { word: 'compromise', meaning: '妥协；折中', mnemonic: 'com(共同) + promise(承诺) -> 各让一步达成承诺' },
-      { word: 'consensus', meaning: '共识；一致意见', mnemonic: 'con(共同) + sens(感觉) -> 大家感觉一样，达成共识' },
-      { word: 'crucial', meaning: '至关重要的', mnemonic: 'cruc(十字路口) -> 走到十字路口，非常关键' },
-      { word: 'decline', meaning: '下降；婉拒', mnemonic: 'de(向下) + cline(倾斜) -> 往下斜，趋势下降' },
-      { word: 'demonstrate', meaning: '证明；演示', mnemonic: 'de + monstr(展示) -> 拿出来给大家看，演示' },
-      { word: 'diverse', meaning: '多样的；不同的', mnemonic: 'di(分开) + verse(转) -> 各朝不同方向转，多样化' },
-    ]),
-  },
-  {
+    file: 'cet.json',
+    count: 500,
+    label: Object.freeze({ zh: '四六级高频', en: 'CET-4/6 Core' }),
+    description: Object.freeze({ zh: '听力与阅读常考 500 核心词', en: '500 core exam words' }),
+  }),
+  Object.freeze({
     id: 'postgrad',
-    label: { zh: '考研高频', en: 'Grad Exam Core' },
-    description: { zh: '学术阅读与长难句高频的 25 个核心词', en: '25 academic reading core words' },
-    words: Object.freeze([
-      { word: 'accommodate', meaning: '容纳；迁就；适应', mnemonic: 'ac + com(一起) + mod(模式) -> 调整模式装下对方' },
-      { word: 'acknowledge', meaning: '承认；致谢', mnemonic: 'ac + knowledge(知道) -> 知道并公开承认' },
-      { word: 'allegedly', meaning: '据称；所谓', mnemonic: 'al + leg(说) -> 只是据说，还没锤实' },
-      { word: 'amass', meaning: '积聚；积累', mnemonic: 'a + mass(大量) -> 一大堆堆起来，积累' },
-      { word: 'autonomous', meaning: '自主的；自治的', mnemonic: 'auto(自己) + nom(规则) -> 自己定规则，自主' },
-      { word: 'bolster', meaning: '支持；强化；支撑', mnemonic: '像给枕头(bolster)加垫子，把论点撑住' },
-      { word: 'candid', meaning: '坦率的；直白的', mnemonic: '谐音“看底”，把心里话全看底，很坦率' },
-      { word: 'compelling', meaning: '令人信服的；引人注目的', mnemonic: 'com + pel(推) -> 推着你不得不信，有说服力' },
-      { word: 'conform', meaning: '遵守；符合', mnemonic: 'con(共同) + form(形式) -> 和大家保持同一种形式' },
-      { word: 'constrain', meaning: '限制；约束', mnemonic: 'con + strain(拉紧) -> 绷得紧紧的，受约束' },
-      { word: 'contradict', meaning: '与……矛盾；反驳', mnemonic: 'contra(反) + dict(说) -> 反着说，自相矛盾' },
-      { word: 'deteriorate', meaning: '恶化；退化', mnemonic: 'de(坏) + terior -> 一路往下滑，越来越糟' },
-      { word: 'diminish', meaning: '减少；削弱', mnemonic: 'di + mini(小) -> 变小变少，逐渐削弱' },
-      { word: 'empirical', meaning: '经验的；实证的', mnemonic: '谐音“因派瑞可”，靠派人实验拿数据验证' },
-      { word: 'fluctuate', meaning: '波动；起伏', mnemonic: 'fluct(波浪) -> 像水波一样上下起伏' },
-      { word: 'imminent', meaning: '即将来临的；逼近的', mnemonic: 'im + min(突出) -> 就在眼前冒头了，马上发生' },
-      { word: 'inherent', meaning: '固有的；内在的', mnemonic: 'in(里面) + here(粘) -> 天生粘在里面的' },
-      { word: 'mitigate', meaning: '缓解；减轻', mnemonic: '谐音“密提给特”，偷偷给点缓和，减轻压力' },
-      { word: 'notwithstanding', meaning: '尽管；虽然', mnemonic: 'not + with + standing -> 即使挡在面前也站不住' },
-      { word: 'pervasive', meaning: '普遍的；弥漫的', mnemonic: 'per(穿透) + vas(走) -> 到处穿行，无处不弥漫' },
-      { word: 'plausible', meaning: '貌似有理的；可信的', mnemonic: 'plaus(鼓掌) -> 听起来让人想鼓掌，像那么回事' },
-      { word: 'pragmatic', meaning: '务实的；实用的', mnemonic: 'pragm(做事) -> 只看实际怎么做，不空谈' },
-      { word: 'prevalent', meaning: '盛行的；普遍的', mnemonic: 'pre(前) + val(强) -> 占上风最常见的，盛行' },
-      { word: 'scrutinize', meaning: '仔细审查；细看', mnemonic: '谐音“死抠他”，每个细节都死抠一遍' },
-      { word: 'ubiquitous', meaning: '无处不在的', mnemonic: '谐音“你必去她这”，在哪都能碰到，到处都是' },
-    ]),
-  },
-  {
+    file: 'postgrad.json',
+    count: 500,
+    label: Object.freeze({ zh: '考研高频', en: 'Grad Exam Core' }),
+    description: Object.freeze({ zh: '学术阅读与长难句 500 进阶词', en: '500 academic reading words' }),
+  }),
+  Object.freeze({
     id: 'ielts_toefl',
-    label: { zh: '雅思 / 托福', en: 'IELTS / TOEFL' },
-    description: { zh: '学术写作与讲座高频的 25 个进阶词', en: '25 academic writing & lecture words' },
-    words: Object.freeze([
-      { word: 'accelerate', meaning: '加速；促进', mnemonic: 'ac + celer(快) -> 越跑越快，加速' },
-      { word: 'alleviate', meaning: '减轻；缓和', mnemonic: 'al + levi(轻) -> 让负担变轻，缓解' },
-      { word: 'catalyst', meaning: '催化剂；促成因素', mnemonic: '化学里的催化剂，引申为推动事情的关键点' },
-      { word: 'coherent', meaning: '条理清晰的；连贯的', mnemonic: 'co + here(粘) -> 段落句意扣得很紧，连贯' },
-      { word: 'deterrent', meaning: '威慑物；阻碍因素', mnemonic: 'de(压) + terr(恐吓) -> 把念头吓回去的阻力' },
-      { word: 'ecological', meaning: '生态的；环保的', mnemonic: 'eco(环境) + logical -> 有关生态系统的' },
-      { word: 'ephemeral', meaning: '短暂的；转瞬即逝的', mnemonic: '谐音“一飞没了”，一下就飞走没影，太短暂' },
-      { word: 'feasible', meaning: '可行的；行得通的', mnemonic: 'feas(做) + ible -> 能做出来的，可行' },
-      { word: 'foster', meaning: '培养；促进；助长', mnemonic: '谐音“扶住他”，一路扶着长大，培养促进' },
-      { word: 'harness', meaning: '利用；驾驭（资源等）', mnemonic: '原意是马具，给自然力套上马具去驾驭利用' },
-      { word: 'incentive', meaning: '激励；诱因', mnemonic: 'in + cent(唱) -> 唱着歌给你打气，给你动力' },
-      { word: 'indigenous', meaning: '本土的；原住民的', mnemonic: 'indi(里面) + gen(生) -> 本地土生土长的' },
-      { word: 'infrastructure', meaning: '基础设施', mnemonic: 'infra(下面) + structure(结构) -> 铺在底下的设施' },
-      { word: 'innovative', meaning: '创新的；革新的', mnemonic: 'in + nov(新) -> 注入新鲜点子，有创意' },
-      { word: 'lucid', meaning: '清晰的；易懂的', mnemonic: 'luc(光) -> 像打了一束光，思路特别清晰' },
-      { word: 'marginal', meaning: '边缘的；微小的', mnemonic: 'margin(页边) -> 挤在页边上，占比微小' },
-      { word: 'obsolete', meaning: '过时的；淘汰的', mnemonic: '谐音“俺不收了它”，太老旧了直接淘汰' },
-      { word: 'paradox', meaning: '悖论；自相矛盾的事', mnemonic: 'para(旁) + dox(观点) -> 看着相反却同时成立' },
-      { word: 'phenomenon', meaning: '现象；非凡的人或事', mnemonic: '常见复数 phenomena，记住“非闹没脑”读音' },
-      { word: 'profound', meaning: '深刻的；深远的', mnemonic: 'pro(向前) + found(底) -> 一直挖到底，非常深刻' },
-      { word: 'resilient', meaning: '有韧性的；能迅速恢复的', mnemonic: 're(回) + sil(跳) -> 压下去还能弹回来，有韧性' },
-      { word: 'scarce', meaning: '稀缺的；不足的', mnemonic: '谐音“死卡死”，数量死卡着不够用，稀缺' },
-      { word: 'sustainable', meaning: '可持续的', mnemonic: 'sustain(维持) + able -> 能长久撑下去的' },
-      { word: 'tangible', meaning: '切实的；可触摸的', mnemonic: 'tang(碰) + ible -> 伸手能摸到的，实打实的' },
-      { word: 'viable', meaning: '切实可行的；能存活的', mnemonic: 'vi(生命) + able -> 有生命力能活下来的，可行' },
-    ]),
-  },
-  {
+    file: 'ielts_toefl.json',
+    count: 500,
+    label: Object.freeze({ zh: '雅思 / 托福', en: 'IELTS / TOEFL' }),
+    description: Object.freeze({ zh: '学术讲座与写作 500 学科词', en: '500 lecture & writing words' }),
+  }),
+  Object.freeze({
     id: 'daily_work',
-    label: { zh: '日常 / 职场进阶', en: 'Daily & Work' },
-    description: { zh: '开会、邮件、沟通高频的 25 个地道词', en: '25 practical meeting & work words' },
-    words: Object.freeze([
-      { word: 'agenda', meaning: '议程；待办事项', mnemonic: 'ag(做) + enda -> 会议上要逐条做的事' },
-      { word: 'align', meaning: '对齐；达成一致', mnemonic: 'a + line(线) -> 拉到同一条线上，口径对齐' },
-      { word: 'backlog', meaning: '积压的工作；待办清单', mnemonic: 'back(后面) + log(记录) -> 堆在后面的任务' },
-      { word: 'bandwidth', meaning: '精力；时间余量', mnemonic: '本意是网络带宽，职场里指“我还有多少余力”' },
-      { word: 'benchmark', meaning: '基准；参照标准', mnemonic: 'bench(长凳) + mark(记号) -> 量高低的标尺线' },
-      { word: 'bottleneck', meaning: '瓶颈；卡点', mnemonic: '瓶子最细的脖子，流程最卡的地方' },
-      { word: 'clarify', meaning: '确认清楚；说明白', mnemonic: 'clar(清) + ify -> 有歧义时先问清楚' },
-      { word: 'collaborate', meaning: '协作；合作', mnemonic: 'co(一起) + labor(干活) -> 一起把活干完' },
-      { word: 'concise', meaning: '简洁的；精炼的', mnemonic: 'con + cise(切) -> 多余的话全切掉，精炼' },
-      { word: 'deadline', meaning: '截止日期', mnemonic: 'dead + line -> 过了这条线就来不及了' },
-      { word: 'delegate', meaning: '委派；下放任务', mnemonic: 'de + leg(派) -> 派给合适的人去办' },
-      { word: 'deliverable', meaning: '交付物；成果', mnemonic: 'deliver(送达) + able -> 最终要交出去的东西' },
-      { word: 'escalate', meaning: '升级（问题）；上报', mnemonic: '像乘扶梯(escalator)一样把问题往上报' },
-      { word: 'feedback', meaning: '反馈意见', mnemonic: 'feed(喂) + back(回) -> 把使用感受喂回来' },
-      { word: 'iterate', meaning: '迭代；反复优化', mnemonic: 'iter(重复) + ate -> 小步快跑反复改版' },
-      { word: 'leverage', meaning: '利用；借力', mnemonic: 'lever(杠杆) -> 用小力撬动大结果，借力' },
-      { word: 'milestone', meaning: '里程碑；关键节点', mnemonic: 'mile(英里) + stone(石碑) -> 路上的阶段标志' },
-      { word: 'onboarding', meaning: '入职引导；上手', mnemonic: 'on board(上船) -> 带新人顺利上船开干' },
-      { word: 'ownership', meaning: '责任感；主导权', mnemonic: 'owner(主人) + ship -> 把任务当自己的事负责' },
-      { word: 'prioritize', meaning: '排优先级；优先处理', mnemonic: 'prior(先) + itize -> 先分轻重缓急' },
-      { word: 'proactive', meaning: '积极主动的', mnemonic: 'pro(提前) + active(行动) -> 问题没来先动手' },
-      { word: 'streamline', meaning: '精简；优化流程', mnemonic: 'stream(流) + line -> 改造成流线型，更顺滑' },
-      { word: 'takeaway', meaning: '核心收获；要点', mnemonic: 'take + away -> 散会后能带走的干货结论' },
-      { word: 'tentative', meaning: '暂定的；试探性的', mnemonic: 'tent(帐篷) -> 像搭帐篷一样先临时定下来' },
-      { word: 'workaround', meaning: '临时替代方案', mnemonic: 'work + around -> 正门走不通，先绕过去解决' },
-    ]),
-  },
+    file: 'daily_work.json',
+    count: 500,
+    label: Object.freeze({ zh: '日常 / 职场进阶', en: 'Daily & Work' }),
+    description: Object.freeze({ zh: '开会、邮件、沟通 500 实用词', en: '500 meeting & daily words' }),
+  }),
 ])
+
+const packCache = new Map()
+
+function loadPackWords(meta) {
+  if (packCache.has(meta.id)) return packCache.get(meta.id)
+  const raw = readFileSync(new URL(`./packs/${meta.file}`, import.meta.url), 'utf8')
+  const rows = JSON.parse(raw)
+  const words = Object.freeze(
+    rows
+      .filter((r) => r && typeof r.w === 'string' && r.w.trim())
+      .map((r) =>
+        Object.freeze({
+          word: r.w.trim(),
+          meaning: typeof r.m === 'string' ? r.m.trim() : '',
+          mnemonic: typeof r.h === 'string' ? r.h.trim() : '',
+        }),
+      ),
+  )
+  packCache.set(meta.id, words)
+  return words
+}
 
 export function getWordPack(packId) {
   const key = String(packId || '').trim().toLowerCase()
-  return WORD_PACKS.find((p) => p.id === key) || null
+  const meta = WORD_PACK_META.find((p) => p.id === key)
+  if (!meta) return null
+  return {
+    ...meta,
+    words: loadPackWords(meta),
+  }
 }
 
 export function wordPackOptions(locale) {
   const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
-  return WORD_PACKS.map((p) => ({
-    label: en ? p.label.en : p.label.zh,
+  return WORD_PACK_META.map((p) => ({
+    label: en ? `${p.label.en} (${p.count})` : `${p.label.zh} (${p.count}词)`,
     value: p.id,
   }))
 }
+
+export function packBatchOptions(locale) {
+  const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
+  return [
+    { label: en ? '30 words' : '先领 30 词', value: '30' },
+    { label: en ? '100 words' : '先领 100 词', value: '100' },
+    { label: en ? 'All 500' : '整套 500 词', value: '500' },
+  ]
+}
+
+const BAD_POS_RE = /(?:名词|动词|形容词|副词|衍生|常用|原形|复数|过去式|过去分词|现在分词|派生|变体|词性)/
+const BAD_TEMPLATE_RE = /(?:拼写.+意思是|记住.+表示|读作.+就是|该词表示|这个词意思是)/
+const ANCHOR_RE = /(?:谐音|音近|读音|念作|似|形似|像|拆成|拆作|拆为|拆开|拆分|词根|前缀|后缀|词缀|vs|VS|对比|区分|双写|首字母|拼写|字母|→|->|＝|=|\+)/
+const STRIP_PUNCT_RE = /[\s,.;:!?，。；：！？、'"“”‘’()（）[\]【】·\-—_\/\\+→=:：|]/g
+
+/**
+ * Validate a built-in mnemonic hook against strict quality standards:
+ * - Length 12..38 characters
+ * - No POS/filler tags (名词/动词/形容词/副词/衍生/常用...)
+ * - Must anchor spelling/root/pronunciation/contrast to core meaning
+ * - Must not simply restate the Chinese meaning or use boilerplate templates
+ */
+export function lintMnemonic(word, meaning, mnemonic) {
+  const reasons = []
+  const w = String(word || '').trim()
+  const m = String(meaning || '').trim()
+  const h = String(mnemonic || '').trim()
+  const len = [...h].length
+
+  if (!h) {
+    reasons.push('empty')
+    return { ok: false, reasons }
+  }
+  if (len < 12) reasons.push(`too_short:${len}`)
+  if (len > 38) reasons.push(`too_long:${len}`)
+  if (BAD_POS_RE.test(h)) reasons.push('forbidden_pos_or_filler')
+  if (BAD_TEMPLATE_RE.test(h)) reasons.push('boilerplate_template')
+
+  const hasAsciiWord = /[A-Za-z]{2,}/.test(h)
+  const hasAnchorWord = ANCHOR_RE.test(h)
+  if (!hasAsciiWord && !hasAnchorWord) {
+    reasons.push('missing_spelling_or_sound_anchor')
+  }
+
+  const normH = h.replace(STRIP_PUNCT_RE, '').toLowerCase()
+  const normM = m.replace(STRIP_PUNCT_RE, '').toLowerCase()
+  if (normM && normH === normM) {
+    reasons.push('repeats_meaning_only')
+  }
+  if (w && normH === w.toLowerCase()) {
+    reasons.push('repeats_word_only')
+  }
+
+  return { ok: reasons.length === 0, reasons }
+}
+
+export const WORD_PACKS = WORD_PACK_META.map((meta) => ({
+  ...meta,
+  get words() {
+    return loadPackWords(meta)
+  },
+}))

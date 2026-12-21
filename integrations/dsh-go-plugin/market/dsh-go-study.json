@@ -1,13 +1,13 @@
 {
   "name": "dsh-go-study",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "title": {
-    "zh": "学习搭子 · 自动归档错因与闪卡背词",
-    "en": "Study Buddy · Auto-Archive & Flashcards"
+    "zh": "学习搭子 · FSRS 闪卡背词与错因本",
+    "en": "Study Buddy · FSRS Flashcards & Error Log"
   },
   "summary": {
-    "zh": "装完即用的本地学习搭子：聊天里做完题、问完错题，每轮结束自动静默归档进度与错因（闲聊自动跳过），不用自己填表；内置四六级、考研、雅思托福、日常职场 4 套高频词包，原地翻面背词（认识/忘了/划红旗换助记）不耗额度；支持 AnkiDroid 只读扫盘直连与精准权限提示（不乱跳文件夹）。记录全在手机本地，不联网。",
-    "en": "Zero-config local study buddy for DSH Go: automatically archives study progress and mistake causes after each finished chat turn (skips casual chatter, no manual forms); built-in word packs (CET, Grad Exam, IELTS/TOEFL, Daily/Work) with a zero-token flashcard deck; and read-only AnkiDroid auto-scan sync with clear mount/permission guidance. All data stays offline on your phone."
+    "zh": "装完即用的离线学习搭子：默认不后台自动调模型（省额度，可按单对话一键开关学习模式）。不装 Anki 也能独立跑通完整 FSRS v4.5 闭环：支持每日新词配额（10/20/30/50）与加练 10 词、目标保留率（85%/90%/95%）、忘了/模糊/认识/太简单 4 档评分与间隔预告、单步撤销、近 7 天趋势与连胜打卡。内置四六级、考研、雅思托福、日常职场 4 套共 2,000 精修记忆钩子词库，支持原地编辑钩子与收藏为 AI 风格参考（本地 few-shot，不联网）。兼容词库搜索分页删词、5,000 词多软件导入、一键导出 TSV 及可选 AnkiDroid 联动。",
+    "en": "Zero-config offline study buddy for DSH Go: background tasks default OFF with per-chat study mode toggles. Standalone FSRS v4.5 loop without Anki: daily new-card quota (10/20/30/50) with +10 bonus, target retention (85%/90%/95%), 4-grade ratings (Again/Hard/Good/Easy) with interval previews, single-step undo, 7-day trend & streak tracking. Ships with 4 packs (2,000 words) featuring upgraded spelling/root/sound memory hooks, inline hook editing, and local style-sample few-shot learning. Includes 5,000-word multi-app import, direct TSV export, and optional AnkiDroid sync."
   },
   "category": "memory",
   "tags": [
@@ -27,5 +27,5 @@
     "四六级"
   ],
   "screenshots": [],
-  "homepage": "https://github.com/wysking/postgrad-study-engine"
+  "homepage": "https://github.com/wysking/postgrad-study-engine/tree/main/integrations/dsh-go-plugin"
 }

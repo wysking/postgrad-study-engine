@@ -20,6 +20,7 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { createInitialSrs, normalizeRating, previewIntervals, retrievability, scheduleReview } from './srs.mjs'
 
 export const CLIENT_ID = 'dsh-go-study'
 export const SCHEMA_VERSION = '1.0'
@@ -77,6 +78,59 @@ export function studyDayKey(now = new Date(), tzOffsetMinutes = null) {
   const shiftedMs = now.getTime() + offset * 60_000 - ROLLOVER_HOUR * 3_600_000
   const d = new Date(shiftedMs)
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
+}
+
+/** Shift a YYYY-MM-DD study day key by deltaDays in UTC calendar space. */
+export function shiftStudyDay(dayStr, deltaDays) {
+  const [y, m, d] = String(dayStr).split('-').map(Number)
+  const shifted = new Date(Date.UTC(y, m - 1, d + deltaDays))
+  return `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}`
+}
+
+function clampDailyNewLimit(value, fallback = 20) {
+  const n = Math.floor(Number(value))
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, Math.min(200, n))
+}
+
+function clampRetention(value, fallback = 0.9) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.round(Math.max(0.7, Math.min(0.98, n)) * 100) / 100
+}
+
+function cloneJson(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+}
+
+function emptyDayBucket() {
+  return {
+    reviewed: 0,
+    new_learned: 0,
+    again_count: 0,
+    hard_count: 0,
+    good_count: 0,
+    easy_count: 0,
+  }
+}
+
+function normalizeDayBucket(raw) {
+  return {
+    reviewed: Math.max(0, Math.floor(Number(raw?.reviewed) || 0)),
+    new_learned: Math.max(0, Math.floor(Number(raw?.new_learned) || 0)),
+    again_count: Math.max(0, Math.floor(Number(raw?.again_count) || 0)),
+    hard_count: Math.max(0, Math.floor(Number(raw?.hard_count) || 0)),
+    good_count: Math.max(0, Math.floor(Number(raw?.good_count) || 0)),
+    easy_count: Math.max(0, Math.floor(Number(raw?.easy_count) || 0)),
+  }
+}
+
+function isBrandNewWord(word) {
+  const srs = word?.srs
+  const state = srs?.state || 'new'
+  const reps = Number(srs?.reps ?? word?.mastery) || 0
+  const lapses = Number(srs?.lapses ?? word?.lapses) || 0
+  return state === 'new' && reps === 0 && lapses === 0 && !word?.last_reviewed_at
 }
 
 /** Match Python json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':')). */
@@ -224,9 +278,94 @@ export function createStudyStore(options = {}) {
     records: join(rootDir, 'records', 'study_records.jsonl'),
     mistakes: join(rootDir, 'state', 'mistakes.json'),
     vocab: join(rootDir, 'state', 'vocab.json'),
+    vocabStats: join(rootDir, 'state', 'vocab_stats.json'),
     cursor: join(rootDir, 'state', 'review_cursor.json'),
+    settings: join(rootDir, 'state', 'settings.json'),
     context: join(rootDir, 'analysis', 'learner_context.md'),
     dailyDir: join(rootDir, 'analysis', 'daily'),
+  }
+
+  const DEFAULT_SETTINGS = {
+    schema_version: SCHEMA_VERSION,
+    auto_archive: false,
+    auto_consolidate: false,
+    default_study_mode: true,
+    session_overrides: {},
+    anki_custom_path: '',
+    daily_new_limit: 20,
+    fsrs_retention: 0.9,
+  }
+
+  function loadSettingsState() {
+    const raw = readJsonSafe(paths.settings, DEFAULT_SETTINGS)
+    return {
+      schema_version: SCHEMA_VERSION,
+      auto_archive: raw?.auto_archive === true,
+      auto_consolidate: raw?.auto_consolidate === true,
+      default_study_mode: raw?.default_study_mode !== false,
+      session_overrides: isPlainObject(raw?.session_overrides) ? raw.session_overrides : {},
+      anki_custom_path: typeof raw?.anki_custom_path === 'string' ? raw.anki_custom_path.trim().slice(0, 500) : '',
+      daily_new_limit: clampDailyNewLimit(raw?.daily_new_limit, 20),
+      fsrs_retention: clampRetention(raw?.fsrs_retention, 0.9),
+    }
+  }
+
+  function getSettings() {
+    return loadSettingsState()
+  }
+
+  function updateSettings(patch = {}) {
+    ensureLayout()
+    const current = loadSettingsState()
+    const next = {
+      schema_version: SCHEMA_VERSION,
+      auto_archive: typeof patch.auto_archive === 'boolean' ? patch.auto_archive : current.auto_archive,
+      auto_consolidate: typeof patch.auto_consolidate === 'boolean' ? patch.auto_consolidate : current.auto_consolidate,
+      default_study_mode:
+        typeof patch.default_study_mode === 'boolean' ? patch.default_study_mode : current.default_study_mode,
+      session_overrides: current.session_overrides,
+      anki_custom_path:
+        typeof patch.anki_custom_path === 'string'
+          ? patch.anki_custom_path.trim().slice(0, 500)
+          : current.anki_custom_path,
+      daily_new_limit:
+        patch.daily_new_limit !== undefined ? clampDailyNewLimit(patch.daily_new_limit, current.daily_new_limit) : current.daily_new_limit,
+      fsrs_retention:
+        patch.fsrs_retention !== undefined ? clampRetention(patch.fsrs_retention, current.fsrs_retention) : current.fsrs_retention,
+    }
+    writeJsonAtomic(paths.settings, next)
+    notify()
+    return next
+  }
+
+  function isStudySession(sessionId) {
+    const settings = loadSettingsState()
+    const key = String(sessionId || '').trim()
+    if (key && typeof settings.session_overrides[key] === 'boolean') {
+      return settings.session_overrides[key]
+    }
+    return settings.default_study_mode
+  }
+
+  function setStudySession(sessionId, enabled) {
+    const key = String(sessionId || '').trim()
+    if (!key) {
+      return updateSettings({ default_study_mode: Boolean(enabled) })
+    }
+    ensureLayout()
+    const current = loadSettingsState()
+    const nextOverrides = { ...current.session_overrides, [key]: Boolean(enabled) }
+    const entries = Object.entries(nextOverrides)
+    current.session_overrides = entries.length > 200 ? Object.fromEntries(entries.slice(-200)) : nextOverrides
+    writeJsonAtomic(paths.settings, current)
+    notify()
+    return current
+  }
+
+  function toggleStudySession(sessionId) {
+    const next = !isStudySession(sessionId)
+    setStudySession(sessionId, next)
+    return next
   }
 
   const listeners = new Set()
@@ -273,6 +412,129 @@ export function createStudyStore(options = {}) {
       words: Array.isArray(data?.words) ? data.words : [],
       anki_summary: isPlainObject(data?.anki_summary) ? data.anki_summary : null,
       anki_source: isPlainObject(data?.anki_source) ? data.anki_source : null,
+    }
+  }
+
+  function loadVocabStatsState() {
+    const data = readJsonSafe(paths.vocabStats, {
+      schema_version: SCHEMA_VERSION,
+      days: {},
+      extra_new_quota: null,
+      last_undo: null,
+    })
+    const days = {}
+    if (isPlainObject(data?.days)) {
+      for (const [key, val] of Object.entries(data.days)) {
+        if (DATE_RE.test(key) && isPlainObject(val)) {
+          days[key] = normalizeDayBucket(val)
+        }
+      }
+    }
+    const extraRaw = data?.extra_new_quota
+    const extra_new_quota =
+      isPlainObject(extraRaw) && DATE_RE.test(String(extraRaw.day || ''))
+        ? { day: String(extraRaw.day), extra: Math.max(0, Math.min(200, Math.floor(Number(extraRaw.extra) || 0))) }
+        : null
+    const undoRaw = data?.last_undo
+    const last_undo =
+      isPlainObject(undoRaw) && DATE_RE.test(String(undoRaw.dayKey || '')) && isPlainObject(undoRaw.wordSnapshot)
+        ? {
+            dayKey: String(undoRaw.dayKey),
+            wordSnapshot: cloneJson(undoRaw.wordSnapshot),
+            daySnapshot: isPlainObject(undoRaw.daySnapshot) ? normalizeDayBucket(undoRaw.daySnapshot) : emptyDayBucket(),
+          }
+        : null
+    return {
+      schema_version: SCHEMA_VERSION,
+      days,
+      extra_new_quota,
+      last_undo,
+    }
+  }
+
+  function pruneAndSaveVocabStats(stats, todayKey = studyDayKey(nowFn())) {
+    const minDay = shiftStudyDay(todayKey, -29)
+    const prunedDays = {}
+    for (const key of Object.keys(stats.days || {}).sort()) {
+      if (DATE_RE.test(key) && key >= minDay && key <= shiftStudyDay(todayKey, 1)) {
+        prunedDays[key] = normalizeDayBucket(stats.days[key])
+      }
+    }
+    const extra =
+      stats.extra_new_quota && stats.extra_new_quota.day === todayKey
+        ? { day: todayKey, extra: Math.max(0, Math.min(200, Math.floor(Number(stats.extra_new_quota.extra) || 0))) }
+        : null
+    const payload = {
+      schema_version: SCHEMA_VERSION,
+      days: prunedDays,
+      extra_new_quota: extra,
+      last_undo: stats.last_undo || null,
+    }
+    writeJsonAtomic(paths.vocabStats, payload)
+    return payload
+  }
+
+  function boostDailyNewQuota(delta = 10) {
+    ensureLayout()
+    const amount = Math.max(1, Math.min(100, Math.floor(Number(delta) || 10)))
+    const today = studyDayKey(nowFn())
+    const stats = loadVocabStatsState()
+    const prevExtra = stats.extra_new_quota?.day === today ? stats.extra_new_quota.extra : 0
+    stats.extra_new_quota = { day: today, extra: Math.min(200, prevExtra + amount) }
+    pruneAndSaveVocabStats(stats, today)
+    notify()
+    return getVocabProgress()
+  }
+
+  function getVocabProgress(now = nowFn()) {
+    const today = studyDayKey(now)
+    const settings = loadSettingsState()
+    const stats = loadVocabStatsState()
+    const todayBucket = normalizeDayBucket(stats.days[today])
+    const extraNewQuota = stats.extra_new_quota?.day === today ? stats.extra_new_quota.extra : 0
+    const dailyNewLimit = settings.daily_new_limit
+    const effectiveNewLimit = Math.min(200, dailyNewLimit + extraNewQuota)
+    const remainingNewQuota = Math.max(0, effectiveNewLimit - todayBucket.new_learned)
+
+    let streak = 0
+    const cursorStart = todayBucket.reviewed > 0 ? today : shiftStudyDay(today, -1)
+    for (let i = 0; i < 30; i += 1) {
+      const dayKey = shiftStudyDay(cursorStart, -i)
+      const bucket = stats.days[dayKey]
+      if (bucket && bucket.reviewed > 0) streak += 1
+      else break
+    }
+
+    const trend7d = []
+    for (let i = 6; i >= 0; i -= 1) {
+      const dayKey = shiftStudyDay(today, -i)
+      trend7d.push(stats.days[dayKey]?.reviewed || 0)
+    }
+
+    let totalReviewed30d = 0
+    let totalAgain30d = 0
+    for (const bucket of Object.values(stats.days)) {
+      totalReviewed30d += bucket.reviewed
+      totalAgain30d += bucket.again_count
+    }
+    const retentionPercent =
+      totalReviewed30d > 0 ? Math.max(0, Math.min(100, Math.round((1 - totalAgain30d / totalReviewed30d) * 100))) : null
+
+    return {
+      today,
+      dailyNewLimit,
+      extraNewQuota,
+      effectiveNewLimit,
+      fsrsRetention: settings.fsrs_retention,
+      todayReviewed: todayBucket.reviewed,
+      todayNewLearned: todayBucket.new_learned,
+      todayAgain: todayBucket.again_count,
+      remainingNewQuota,
+      streak,
+      trend7d,
+      totalReviewed30d,
+      retentionPercent,
+      hasUndo: Boolean(stats.last_undo),
     }
   }
 
@@ -468,6 +730,8 @@ export function createStudyStore(options = {}) {
       word,
       meaning,
       mnemonic,
+      ...(mnemonic ? { mnemonic_source: source === 'manual' ? 'user' : source === 'pack' ? 'pack' : 'ai' } : {}),
+      style_sample: Boolean(input.style_sample),
       flagged: flagged ?? false,
       lapses: lapses ?? 0,
       mastery: 0,
@@ -483,14 +747,16 @@ export function createStudyStore(options = {}) {
     return { word: entry, created: true }
   }
 
-  function importWordPack(packId, entries = []) {
+  function importWordPack(packId, entries = [], opts = {}) {
     ensureLayout()
     const cleanPack = clipText(packId || 'pack', 32) || 'pack'
+    const batchLimit = Number.isInteger(opts.batchLimit) && opts.batchLimit > 0 ? opts.batchLimit : 0
     const nowIso = nowFn().toISOString()
     const state = loadVocabState()
     const byKey = new Map(state.words.map((w) => [String(w.word || '').toLowerCase(), w]))
     let imported = 0
     let skipped = 0
+    let remaining = 0
 
     for (const item of entries) {
       const word = clipText(item?.word, MAX_WORD_CHARS)
@@ -514,16 +780,23 @@ export function createStudyStore(options = {}) {
         skipped += 1
         continue
       }
+      if (batchLimit > 0 && imported >= batchLimit) {
+        remaining += 1
+        continue
+      }
       const entry = {
         id: `w-${randomUUID().slice(0, 8)}`,
         word,
         meaning,
         mnemonic,
+        ...(mnemonic ? { mnemonic_source: cleanPack === 'import' ? 'pack' : 'pack' } : {}),
+        style_sample: false,
         flagged: false,
         lapses: 0,
         mastery: 0,
         last_reviewed_at: null,
         next_review_at: null,
+        srs: createInitialSrs(),
         source: 'pack',
         pack: cleanPack,
         updated_at: nowIso,
@@ -535,13 +808,13 @@ export function createStudyStore(options = {}) {
 
     writeJsonAtomic(paths.vocab, state)
     notify()
-    return { imported, skipped, total: state.words.length }
+    return { imported, skipped, remaining, total: state.words.length }
   }
 
-  const KNOW_INTERVAL_HOURS = [12, 24, 72, 168, 360]
-
-  function reviewWord(wordOrId, outcome) {
+  function reviewWord(wordOrId, rating, opts = {}) {
     ensureLayout()
+    const norm = normalizeRating(rating)
+    if (!norm) throw new Error(`不支持的复习结果：${rating}`)
     const targetKey = String(wordOrId || '').trim().toLowerCase()
     if (!targetKey) return null
     const state = loadVocabState()
@@ -552,47 +825,108 @@ export function createStudyStore(options = {}) {
     const nowDate = nowFn()
     const nowMs = nowDate.getTime()
     const nowIso = nowDate.toISOString()
+    const todayKey = studyDayKey(nowDate)
+    const settings = loadSettingsState()
+    const stats = loadVocabStatsState()
+    const wordSnapshot = cloneJson(entry)
+    const daySnapshot = normalizeDayBucket(stats.days[todayKey])
+    const wasBrandNew = isBrandNewWord(entry)
 
-    if (outcome === 'know') {
-      const nextMastery = (Number(entry.mastery) || 0) + 1
-      const hours = KNOW_INTERVAL_HOURS[Math.min(nextMastery - 1, KNOW_INTERVAL_HOURS.length - 1)]
-      entry.mastery = nextMastery
-      entry.next_review_at = nowMs + hours * 3_600_000
-    } else if (outcome === 'forgot') {
-      entry.lapses = (Number(entry.lapses) || 0) + 1
-      entry.mastery = 0
-      entry.next_review_at = nowMs + 2 * 60_000
-    } else {
-      throw new Error(`不支持的复习结果：${outcome}`)
-    }
+    const prevSrs = createInitialSrs(entry)
+    const requestRetention =
+      opts.requestRetention !== undefined ? clampRetention(opts.requestRetention, settings.fsrs_retention) : settings.fsrs_retention
+    const scheduled = scheduleReview(prevSrs, norm.key, nowMs, {
+      locale: opts.locale || 'zh-CN',
+      requestRetention,
+    })
+    entry.srs = scheduled.nextSrs
+    entry.lapses = scheduled.nextSrs.lapses
+    entry.mastery = scheduled.nextSrs.reps
+    entry.next_review_at = scheduled.nextSrs.due_at
     entry.last_reviewed_at = nowIso
     entry.updated_at = nowIso
+
+    const bucket = normalizeDayBucket(stats.days[todayKey])
+    bucket.reviewed += 1
+    if (wasBrandNew) bucket.new_learned += 1
+    if (norm.key === 'again') bucket.again_count += 1
+    else if (norm.key === 'hard') bucket.hard_count += 1
+    else if (norm.key === 'good') bucket.good_count += 1
+    else if (norm.key === 'easy') bucket.easy_count += 1
+    stats.days[todayKey] = bucket
+    stats.last_undo = {
+      dayKey: todayKey,
+      wordSnapshot,
+      daySnapshot,
+    }
+
     writeJsonAtomic(paths.vocab, state)
+    pruneAndSaveVocabStats(stats, todayKey)
     notify()
-    return entry
+    return { ...entry, intervalLabel: scheduled.label, intervalDays: scheduled.intervalDays }
+  }
+
+  function undoLastReview() {
+    ensureLayout()
+    const stats = loadVocabStatsState()
+    if (!stats.last_undo) return null
+    const { dayKey, wordSnapshot, daySnapshot } = stats.last_undo
+    const state = loadVocabState()
+    const snapId = String(wordSnapshot.id || '').toLowerCase()
+    const snapWord = String(wordSnapshot.word || '').toLowerCase()
+    const idx = state.words.findIndex(
+      (w) => (snapId && String(w.id || '').toLowerCase() === snapId) || (snapWord && String(w.word || '').toLowerCase() === snapWord),
+    )
+    if (idx >= 0) {
+      state.words[idx] = cloneJson(wordSnapshot)
+    } else {
+      state.words.unshift(cloneJson(wordSnapshot))
+    }
+    stats.days[dayKey] = normalizeDayBucket(daySnapshot)
+    stats.last_undo = null
+    const todayKey = studyDayKey(nowFn())
+    writeJsonAtomic(paths.vocab, state)
+    pruneAndSaveVocabStats(stats, todayKey)
+    notify()
+    return { word: cloneJson(wordSnapshot) }
   }
 
   function getFlashcardQueue(opts = {}) {
     const state = loadVocabState()
-    const nowMs = nowFn().getTime()
+    const nowDate = nowFn()
+    const nowMs = nowDate.getTime()
+    const locale = opts.locale || 'zh-CN'
     const excludeKey = String(opts.excludeWord || '').trim().toLowerCase()
     const preferredKey = String(opts.preferredWord || '').trim().toLowerCase()
+    const settings = loadSettingsState()
+    const progress = getVocabProgress(nowDate)
 
-    const isDue = (w) => !w.next_review_at || Number(w.next_review_at) <= nowMs
-    const queue = state.words.slice().sort((a, b) => {
-      const aDue = isDue(a)
-      const bDue = isDue(b)
-      if (aDue !== bDue) return aDue ? -1 : 1
-      if (Boolean(b.flagged) !== Boolean(a.flagged)) return b.flagged ? 1 : -1
-      const lDiff = (Number(b.lapses) || 0) - (Number(a.lapses) || 0)
-      if (lDiff !== 0) return lDiff
-      const mDiff = (Number(a.mastery) || 0) - (Number(b.mastery) || 0)
-      if (mDiff !== 0) return mDiff
-      const aNext = Number(a.next_review_at) || 0
-      const bNext = Number(b.next_review_at) || 0
-      if (aNext !== bNext) return aNext - bNext
-      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
-    })
+    const dueOf = (w) => Number(w.srs?.due_at ?? w.next_review_at) || 0
+    const stabOf = (w) => Number(w.srs?.stability) || 0
+    const isDue = (w) => {
+      const due = dueOf(w)
+      return !due || due <= nowMs
+    }
+
+    const dueReviews = state.words
+      .filter((w) => !isBrandNewWord(w) && isDue(w))
+      .sort((a, b) => {
+        if (Boolean(b.flagged) !== Boolean(a.flagged)) return b.flagged ? 1 : -1
+        const lDiff = (Number(b.lapses) || 0) - (Number(a.lapses) || 0)
+        if (lDiff !== 0) return lDiff
+        const sDiff = stabOf(a) - stabOf(b)
+        if (sDiff !== 0) return sDiff
+        const dDiff = dueOf(a) - dueOf(b)
+        if (dDiff !== 0) return dDiff
+        return String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+      })
+
+    const allNewWords = state.words
+      .filter((w) => isBrandNewWord(w))
+      .sort((a, b) => (Boolean(b.flagged) !== Boolean(a.flagged) ? (b.flagged ? 1 : -1) : 0))
+
+    const todayNewWords = allNewWords.slice(0, progress.remainingNewQuota)
+    const queue = [...dueReviews, ...todayNewWords]
 
     if (excludeKey && queue.length > 1) {
       const idx = queue.findIndex((w) => String(w.word || '').toLowerCase() === excludeKey)
@@ -604,23 +938,91 @@ export function createStudyStore(options = {}) {
 
     let current = queue[0] || null
     if (preferredKey) {
-      const found = queue.find(
+      const found = state.words.find(
         (w) => String(w.word || '').toLowerCase() === preferredKey || String(w.id || '').toLowerCase() === preferredKey,
       )
       if (found) current = found
     }
 
-    const dueCount = state.words.filter((w) => isDue(w)).length
-    const masteredCount = state.words.filter((w) => (Number(w.mastery) || 0) >= 1).length
+    const dueReviewCount = dueReviews.length
+    const dueNewCount = todayNewWords.length
+    const totalNewCount = allNewWords.length
+    const dueCount = dueReviewCount + dueNewCount
+    const masteredCount = state.words.filter((w) => (Number(w.srs?.reps ?? w.mastery) || 0) >= 1 && !isDue(w)).length
     const flaggedCount = state.words.filter((w) => Boolean(w.flagged)).length
+    const todayDone = state.words.length > 0 && queue.length === 0 && !current
+    const intervals = current
+      ? previewIntervals(current, nowMs, locale, { requestRetention: settings.fsrs_retention })
+      : null
+    const currentRetr =
+      current && !isBrandNewWord(current) && Number(current.srs?.stability) > 0 && Number(current.srs?.last_review_at) > 0
+        ? Math.round(retrievability(current.srs, nowMs) * 100)
+        : null
 
     return {
       current,
       queue,
       total: state.words.length,
       dueCount,
+      dueReviewCount,
+      dueNewCount,
+      totalNewCount,
+      todayDone,
+      currentRetr,
       masteredCount,
       flaggedCount,
+      intervals,
+      progress,
+    }
+  }
+
+  function queryVocab({ query = '', filter = 'all', page = 1, pageSize = 20 } = {}) {
+    const state = loadVocabState()
+    const nowMs = nowFn().getTime()
+    const q = String(query || '').trim().toLowerCase()
+    const mode = ['all', 'due', 'flagged', 'mastered'].includes(filter) ? filter : 'all'
+    const size = Math.max(5, Math.min(50, Number.isInteger(pageSize) ? pageSize : 20))
+
+    const dueOf = (w) => Number(w.srs?.due_at ?? w.next_review_at) || 0
+    const isDue = (w) => {
+      const due = dueOf(w)
+      return !due || due <= nowMs
+    }
+
+    let rows = state.words.slice()
+    if (mode === 'due') rows = rows.filter((w) => isDue(w))
+    else if (mode === 'flagged') rows = rows.filter((w) => Boolean(w.flagged))
+    else if (mode === 'mastered') rows = rows.filter((w) => (Number(w.srs?.reps ?? w.mastery) || 0) >= 1 && !isDue(w))
+
+    if (q) {
+      rows = rows.filter((w) =>
+        [w.word, w.meaning, w.mnemonic].filter(Boolean).join('\n').toLowerCase().includes(q),
+      )
+    }
+
+    rows.sort((a, b) => {
+      if (Boolean(b.flagged) !== Boolean(a.flagged)) return b.flagged ? 1 : -1
+      const aDue = isDue(a)
+      const bDue = isDue(b)
+      if (aDue !== bDue) return aDue ? -1 : 1
+      const lDiff = (Number(b.lapses) || 0) - (Number(a.lapses) || 0)
+      if (lDiff !== 0) return lDiff
+      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+    })
+
+    const totalFiltered = rows.length
+    const totalPages = Math.max(1, Math.ceil(totalFiltered / size))
+    const safePage = Math.max(1, Math.min(totalPages, Number.isInteger(page) ? page : 1))
+    const start = (safePage - 1) * size
+    return {
+      items: rows.slice(start, start + size),
+      totalFiltered,
+      totalAll: state.words.length,
+      page: safePage,
+      totalPages,
+      pageSize: size,
+      filter: mode,
+      query: q,
     }
   }
 
@@ -666,7 +1068,7 @@ export function createStudyStore(options = {}) {
     return entry
   }
 
-  function updateMnemonic(wordOrId, mnemonic, clearFlag = true) {
+  function updateMnemonic(wordOrId, mnemonic, clearFlag = true, opts = {}) {
     ensureLayout()
     const targetKey = String(wordOrId || '').trim().toLowerCase()
     const cleaned = clipText(mnemonic, MAX_MNEMONIC_CHARS)
@@ -677,11 +1079,56 @@ export function createStudyStore(options = {}) {
     )
     if (!entry) return null
     entry.mnemonic = cleaned
+    if (opts && (opts.source === 'user' || opts.source === 'ai' || opts.source === 'pack')) {
+      entry.mnemonic_source = opts.source
+    }
+    if (opts && typeof opts.styleSample === 'boolean') {
+      entry.style_sample = opts.styleSample
+    }
     if (clearFlag) entry.flagged = false
     entry.updated_at = nowFn().toISOString()
     writeJsonAtomic(paths.vocab, state)
     notify()
     return entry
+  }
+
+  function toggleStyleSample(wordOrId, enabled = undefined) {
+    ensureLayout()
+    const targetKey = String(wordOrId || '').trim().toLowerCase()
+    if (!targetKey) return null
+    const state = loadVocabState()
+    const entry = state.words.find(
+      (w) => String(w.id || '').toLowerCase() === targetKey || String(w.word || '').toLowerCase() === targetKey,
+    )
+    if (!entry) return null
+    entry.style_sample = typeof enabled === 'boolean' ? enabled : !Boolean(entry.style_sample)
+    entry.updated_at = nowFn().toISOString()
+    writeJsonAtomic(paths.vocab, state)
+    notify()
+    return entry
+  }
+
+  function getStyleSamples(limit = 4, excludeWords = []) {
+    const cap = Math.max(0, Math.min(8, Math.floor(Number(limit) || 4)))
+    if (cap === 0) return []
+    const excluded = new Set((excludeWords || []).map((w) => String(w || '').trim().toLowerCase()).filter(Boolean))
+    const state = loadVocabState()
+    const eligible = state.words.filter((w) => {
+      if (!w || !String(w.mnemonic || '').trim()) return false
+      if (excluded.has(String(w.word || '').trim().toLowerCase())) return false
+      return Boolean(w.style_sample) || w.mnemonic_source === 'user'
+    })
+    const pinned = eligible
+      .filter((w) => Boolean(w.style_sample))
+      .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+    const userAuthored = eligible
+      .filter((w) => !w.style_sample && w.mnemonic_source === 'user')
+      .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+    return [...pinned, ...userAuthored].slice(0, cap).map((w) => ({
+      word: w.word,
+      meaning: w.meaning || '',
+      mnemonic: String(w.mnemonic).trim(),
+    }))
   }
 
   function deleteWord(wordOrId) {
@@ -922,15 +1369,26 @@ export function createStudyStore(options = {}) {
     upsertWord,
     importWordPack,
     reviewWord,
+    undoLastReview,
+    boostDailyNewQuota,
+    getVocabProgress,
     getFlashcardQueue,
+    queryVocab,
     flagWord,
     updateMnemonic,
+    toggleStyleSample,
+    getStyleSamples,
     deleteWord,
     listVocab,
     saveAnkiSnapshot,
     getAnkiSource,
     setAnkiSource,
     clearAnkiSource,
+    getSettings,
+    updateSettings,
+    isStudySession,
+    setStudySession,
+    toggleStudySession,
     getLearnerContext,
     getReviewCursor,
     getSessionArchiveSeq,

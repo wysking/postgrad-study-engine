@@ -147,19 +147,24 @@ test('word pack import, flashcard review queue, and anki source metadata work cl
     const abandon = store.listVocab().words.find((w) => w.word === 'abandon')
     assert.equal(abandon.mnemonic, '自定义助记')
 
-    // Flashcard review: know pushes next_review_at forward; forgot bumps lapses and re-queues.
+    // Flashcard review: FSRS v4.5 good pushes due_at forward; again bumps lapses and re-queues.
     const k = store.reviewWord('abandon', 'know')
     assert.equal(k.mastery, 1)
-    assert.ok(k.next_review_at > Date.now() - 10_000)
+    assert.equal(k.srs.state, 'review')
+    assert.equal(k.srs.reps, 1)
+    assert.ok(k.next_review_at > new Date('2026-12-19T12:00:00Z').getTime())
+    assert.ok(k.intervalLabel)
 
     const f = store.reviewWord('adapt', 'forgot')
     assert.equal(f.lapses, 1)
     assert.equal(f.mastery, 0)
+    assert.equal(f.srs.state, 'learning')
 
     const q = store.getFlashcardQueue({ excludeWord: 'adapt' })
     assert.equal(q.total, 3)
     assert.equal(q.masteredCount, 1)
     assert.notEqual(q.current.word, 'adapt')
+    assert.ok(q.intervals.again && q.intervals.hard && q.intervals.good)
 
     // Anki source round-trip
     store.setAnkiSource({ path: '/sdcard/AnkiDroid/collection.anki2', label: 'collection.anki2', mtimeMs: 12345, size: 999 })
@@ -168,3 +173,169 @@ test('word pack import, flashcard review queue, and anki source metadata work cl
     store.clearAnkiSource()
     assert.equal(store.getAnkiSource(), null)
   }))
+
+test('settings persist with safe defaults and per-session study mode overrides work', () =>
+  withTempStore((store) => {
+    const defaults = store.getSettings()
+    assert.equal(defaults.auto_archive, false)
+    assert.equal(defaults.auto_consolidate, false)
+    assert.equal(defaults.default_study_mode, true)
+    assert.equal(defaults.anki_custom_path, '')
+
+    assert.equal(store.isStudySession('chat-a'), true)
+    assert.equal(store.isStudySession('chat-b'), true)
+
+    assert.equal(store.toggleStudySession('chat-a'), false)
+    assert.equal(store.isStudySession('chat-a'), false)
+    assert.equal(store.isStudySession('chat-b'), true)
+
+    store.updateSettings({
+      auto_archive: true,
+      auto_consolidate: true,
+      default_study_mode: false,
+      anki_custom_path: '/sdcard/Download/Anki',
+    })
+    const updated = store.getSettings()
+    assert.equal(updated.auto_archive, true)
+    assert.equal(updated.auto_consolidate, true)
+    assert.equal(updated.default_study_mode, false)
+    assert.equal(updated.anki_custom_path, '/sdcard/Download/Anki')
+    // Unset session follows default_study_mode; explicit override still wins.
+    assert.equal(store.isStudySession('chat-c'), false)
+    store.setStudySession('chat-c', true)
+    assert.equal(store.isStudySession('chat-c'), true)
+  }))
+
+test('importWordPack supports batchLimit continuation and queryVocab searches, filters, and pages', () =>
+  withTempStore((store) => {
+    const samplePack = [
+      { word: 'alpha', meaning: '第一', mnemonic: '原始助记A' },
+      { word: 'beta', meaning: '第二', mnemonic: '原始助记B' },
+      { word: 'gamma', meaning: '第三', mnemonic: '原始助记C' },
+    ]
+    const firstBatch = store.importWordPack('cet', samplePack, { batchLimit: 2 })
+    assert.equal(firstBatch.imported, 2)
+    assert.equal(firstBatch.skipped, 0)
+    assert.equal(firstBatch.remaining, 1)
+
+    store.updateMnemonic('alpha', '自定义助记A', false)
+    const secondBatch = store.importWordPack('cet', samplePack, { batchLimit: 2 })
+    assert.equal(secondBatch.imported, 1)
+    assert.equal(secondBatch.skipped, 2)
+    assert.equal(secondBatch.remaining, 0)
+    assert.equal(store.listVocab().words.find((w) => w.word === 'alpha').mnemonic, '自定义助记A')
+
+    // Populate 45 words to verify paging, search, and filters
+    const bulk = Array.from({ length: 42 }, (_, i) => ({
+      word: `term${String(i + 1).padStart(2, '0')}`,
+      meaning: i % 2 === 0 ? '偶数词义' : '奇数词义',
+      mnemonic: `hook-${i + 1}`,
+    }))
+    store.importWordPack('bulk', bulk)
+    store.flagWord('term05', true)
+    store.reviewWord('term01', 'good')
+
+    const page1 = store.queryVocab({ page: 1, pageSize: 20 })
+    const page3 = store.queryVocab({ page: 3, pageSize: 20 })
+    assert.equal(page1.totalAll, 45)
+    assert.equal(page1.totalPages, 3)
+    assert.equal(page1.items.length, 20)
+    assert.equal(page3.items.length, 5)
+
+    const flagged = store.queryVocab({ filter: 'flagged', page: 1, pageSize: 20 })
+    assert.equal(flagged.totalFiltered, 1)
+    assert.equal(flagged.items[0].word, 'term05')
+
+    const mastered = store.queryVocab({ filter: 'mastered', page: 1, pageSize: 20 })
+    assert.equal(mastered.totalFiltered, 1)
+    assert.equal(mastered.items[0].word, 'term01')
+
+    const searched = store.queryVocab({ query: 'term1', page: 1, pageSize: 20 })
+    assert.equal(searched.totalFiltered, 10)
+    assert.equal(store.queryVocab({ query: '偶数', page: 1, pageSize: 20 }).totalFiltered, 21)
+  }))
+
+test('daily new quota, rollover, boost, 7-day trend, streak, undo, and style samples work end-to-end', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-fsrs-loop-'))
+  try {
+    let clock = new Date('2026-12-18T10:00:00Z') // 18:00+08 -> 2026-12-18
+    const store = createStudyStore({ rootDir: dir, now: () => clock })
+
+    // Defaults
+    assert.equal(store.getSettings().daily_new_limit, 20)
+    assert.equal(store.getSettings().fsrs_retention, 0.9)
+    store.updateSettings({ daily_new_limit: 2, fsrs_retention: 0.85 })
+    assert.equal(store.getSettings().daily_new_limit, 2)
+    assert.equal(store.getSettings().fsrs_retention, 0.85)
+
+    store.importWordPack('cet', [
+      { word: 'w1', meaning: '一', mnemonic: 'w1 谐音“万一”记忆法' },
+      { word: 'w2', meaning: '二', mnemonic: 'w2 对比 w1 字母顺延' },
+      { word: 'w3', meaning: '三', mnemonic: 'w3 拼写末尾数字是三' },
+      { word: 'w4', meaning: '四', mnemonic: 'w4 对应四季循环记法' },
+    ])
+
+    // Day 1: quota caps new cards to 2
+    let q = store.getFlashcardQueue()
+    assert.equal(q.dueReviewCount, 0)
+    assert.equal(q.dueNewCount, 2)
+    assert.equal(q.totalNewCount, 4)
+    assert.equal(q.todayDone, false)
+    assert.ok(q.intervals.again && q.intervals.hard && q.intervals.good && q.intervals.easy)
+
+    store.reviewWord('w1', 'good')
+    store.reviewWord('w2', 'easy')
+    q = store.getFlashcardQueue()
+    assert.equal(q.todayDone, true)
+    assert.equal(q.progress.todayReviewed, 2)
+    assert.equal(q.progress.todayNewLearned, 2)
+    assert.equal(q.progress.streak, 1)
+    assert.equal(q.progress.trend7d.length, 7)
+    assert.equal(q.progress.trend7d[6], 2)
+
+    // Undo restores card state & daily counter cleanly
+    const undone = store.undoLastReview()
+    assert.equal(undone.word.word, 'w2')
+    q = store.getFlashcardQueue()
+    assert.equal(q.todayDone, false)
+    assert.equal(q.progress.todayReviewed, 1)
+    assert.equal(q.progress.todayNewLearned, 1)
+    assert.equal(q.progress.hasUndo, false)
+    assert.equal(store.undoLastReview(), null)
+
+    // Re-finish day 1, then boost +10 only for today
+    store.reviewWord('w2', 'easy')
+    assert.equal(store.getFlashcardQueue().todayDone, true)
+    store.boostDailyNewQuota(10)
+    q = store.getFlashcardQueue()
+    assert.equal(q.todayDone, false)
+    assert.equal(q.progress.effectiveNewLimit, 12)
+    assert.equal(q.dueNewCount, 2)
+
+    // Cross 04:00 rollover next day: extra quota resets, streak increments to 2
+    clock = new Date('2026-12-19T02:00:00Z') // 10:00+08 -> 2026-12-19
+    q = store.getFlashcardQueue()
+    assert.equal(q.progress.extraNewQuota, 0)
+    assert.equal(q.progress.effectiveNewLimit, 2)
+    assert.equal(q.progress.streak, 1)
+    store.reviewWord('w3', 'again')
+    const p2 = store.getVocabProgress()
+    assert.equal(p2.streak, 2)
+    assert.equal(p2.trend7d[5], 2)
+    assert.equal(p2.trend7d[6], 1)
+    assert.equal(p2.retentionPercent, 67) // 2 non-again out of 3 total
+
+    // Style samples prioritize pinned style_sample, then user-authored hooks
+    store.updateMnemonic('w1', 'w1 自写拆解画面：数字1像竖棍站最前', true, { source: 'user' })
+    store.updateMnemonic('w2', 'w2 自写对比画面：二像天鹅戏水', true, { source: 'user' })
+    store.updateMnemonic('w3', 'w3 收藏样本：三道杠稳稳记牢', true, { source: 'ai' })
+    store.toggleStyleSample('w3', true)
+    const samples = store.getStyleSamples(4, ['w4'])
+    assert.equal(samples.length, 3)
+    assert.equal(samples[0].word, 'w3') // pinned first
+    assert.ok(samples.some((s) => s.word === 'w1'))
+    assert.ok(samples.some((s) => s.word === 'w2'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -9,18 +9,21 @@ import { deflateRawSync, zstdCompressSync } from 'node:zlib'
 import test from 'node:test'
 import { buildStudyPromptBlock } from '../lib/prompt.mjs'
 import {
+  buildMnemonicPrompt,
   consolidateMemory,
   createAutoArchiver,
   extractMistakeFromDialogue,
   extractRecentDialogue,
   hasStudyRememberCall,
+  looksLikeStudyDialogue,
+  MNEMONIC_SYSTEM,
   rewriteFlaggedMnemonics,
   rewriteSingleMnemonic,
 } from '../lib/reviewer.mjs'
 import { createStudyStore } from '../lib/store.mjs'
 import { toolCard } from '../lib/tool-card.mjs'
 import { buildStripData, memoryPanelData, memoryPanelView, vocabPanelData, vocabPanelView } from '../lib/views.mjs'
-import { WORD_PACKS } from '../lib/wordbooks.mjs'
+import { lintMnemonic, WORD_PACKS } from '../lib/wordbooks.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(HERE, '..')
@@ -137,15 +140,40 @@ function makeTinyColpkg(dir) {
   return Buffer.concat([local, compressed, cd, eocd])
 }
 
-test('built-in word packs cover 4 categories with clean hooks', () => {
+test('built-in word packs cover 4 categories with 500 unique words each and pass mnemonic quality lint', () => {
   assert.deepEqual(WORD_PACKS.map((p) => p.id), ['cet', 'postgrad', 'ielts_toefl', 'daily_work'])
+  let grandTotal = 0
+  const failures = []
   for (const pack of WORD_PACKS) {
-    assert.ok(pack.words.length >= 20)
+    assert.equal(pack.words.length, 500)
+    const unique = new Set(pack.words.map((w) => w.word.toLowerCase()))
+    assert.equal(unique.size, 500)
+    grandTotal += pack.words.length
+    const prefixCounts = new Map()
     for (const w of pack.words) {
       assert.ok(w.word && w.meaning && w.mnemonic)
-      assert.ok(w.mnemonic.length <= 60)
+      const check = lintMnemonic(w.word, w.meaning, w.mnemonic)
+      if (!check.ok) {
+        failures.push(`${pack.id}:${w.word}:${check.reasons.join(',')}:${w.mnemonic}`)
+      }
+      const p6 = [...w.mnemonic].slice(0, 6).join('')
+      prefixCounts.set(p6, (prefixCounts.get(p6) || 0) + 1)
     }
+    let maxPrefixCount = 0
+    let maxPrefix = ''
+    for (const [prefix, cnt] of prefixCounts.entries()) {
+      if (cnt > maxPrefixCount) {
+        maxPrefixCount = cnt
+        maxPrefix = prefix
+      }
+    }
+    assert.ok(
+      maxPrefixCount <= 12,
+      `Pack ${pack.id} repeats 6-char prefix "${maxPrefix}" ${maxPrefixCount} times`,
+    )
   }
+  assert.equal(failures.length, 0, `Mnemonic lint failures (${failures.length}):\n${failures.slice(0, 20).join('\n')}`)
+  assert.equal(grandTotal, 2000)
 })
 
 test('toolCard catches errors, strips undefined/NaN, and enforces 8 KiB cap', () => {
@@ -240,19 +268,48 @@ test('reviewer consolidates memory, distills mistake, and rewrites single/batch 
     assert.equal(single.status, 'updated')
     assert.equal(single.word.flagged, false)
     assert.match(single.word.mnemonic, /坦诚见底/)
+
+    // Style-sample few-shot injection and angle-switching prompt
+    assert.match(MNEMONIC_SYSTEM, /词性/)
+    assert.match(MNEMONIC_SYSTEM, /不同/)
+    store.upsertWord({ word: 'lucid', meaning: '清晰的', mnemonic: 'luc(光)+id→透亮清晰不浑浊', source: 'manual' })
+    store.toggleStyleSample('lucid', true)
+    let capturedPrompt = ''
+    const captureRoute = {
+      provider: 'mock',
+      model: 'mock-flash',
+      llm: {
+        prepareCall: async () => ({
+          config: {},
+          stream: async function* (opts) {
+            capturedPrompt = opts.messages[0].content[0].text
+            yield { type: 'text-delta', text: '[{"word":"candid","mnemonic":"can(能)+did(做)→敢做敢说不遮掩"}]' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }),
+      },
+    }
+    const styled = await rewriteSingleMnemonic(store, {}, 'candid', { route: captureRoute })
+    assert.equal(styled.status, 'updated')
+    assert.equal(styled.word.mnemonic_source, 'ai')
+    assert.match(capturedPrompt, /lucid/)
+    assert.match(capturedPrompt, /用户偏好风格样本/)
+    assert.match(capturedPrompt, /坦诚见底/)
+    assert.match(buildMnemonicPrompt([{ word: 'a', meaning: 'b', oldMnemonic: '旧' }], []), /旧/)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
-test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging, inline forms, and Anki auto-sync', async () => {
+test('plugin 0.3.0 supports FSRS flashcards, 2,000-word packs, opt-in background tasks, per-chat toggle, search/paging, and TSV export', async () => {
   ensureToolsStub()
   const mod = await import(pathToFileURL(join(PLUGIN_ROOT, 'lib/index.mjs')).href)
   assert.equal(mod.inject.includes('dshGo'), false)
 
   const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.2.2')
+  assert.equal(pkg.version, '0.3.0')
   assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
+  assert.equal(pkg.dshGo.contributes['session.actions'][0].id, 'toggle-study-mode')
 
   const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-host-'))
   try {
@@ -260,6 +317,9 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
     const actions = new Map()
     const panels = new Map()
     const strips = new Map()
+    let promptEntry = null
+    let studyCommand = null
+    const llmCallArgs = []
     const colpkgBytes = makeTinyColpkg(dir)
     const autoAnkiPath = join(dir, 'collection.anki2')
     makeTinyAnkiDb(autoAnkiPath, 'pragmatic', 1)
@@ -268,13 +328,14 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
       [
         'chat-active',
         {
+          id: 'chat-active',
           snapshotEvents: () => [
             { type: 'user/message', surfaceOp: 'append', data: { content: [{ type: 'text', text: '这题导数符号怎么又错了？' }] } },
             { type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: '链式求导时漏乘了内层导数。' }] } } },
           ],
         },
       ],
-      ['chat-empty', { snapshotEvents: () => [] }],
+      ['chat-empty', { id: 'chat-empty', snapshotEvents: () => [] }],
     ])
 
     const dshGo = {
@@ -286,7 +347,7 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
         return Buffer.from(colpkgBytes)
       },
     }
-    const ctx = makeMockCtx({
+    const baseServices = {
       tools: {
         register: (def) => {
           tools.set(def.name, def)
@@ -294,49 +355,106 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
         },
       },
       sessions: { get: (id) => sessionsMap.get(id) },
-      agentDefaultModel: { currentSelection: () => ({ provider: 'mock', model: 'mock-flash' }) },
+      systemPrompt: {
+        context: (entry) => {
+          promptEntry = entry
+          return () => {}
+        },
+      },
+      commands: {
+        register: (cmd) => {
+          studyCommand = cmd
+          return () => {}
+        },
+      },
+      agentDefaultModel: {
+        currentSelection: () => ({ provider: 'mock', model: 'mock-flash', reasoningEffort: 'high' }),
+      },
       llm: {
-        prepareCall: async () => ({
-          config: {},
-          stream: async function* () {
-            yield {
-              type: 'text-delta',
-              text: '{"title":"漏乘内层导数","detail":"复合函数求导逐层乘","subject":"math","summary":"链式法则漏乘内层"}',
-            }
-            yield { type: 'finish', reason: { kind: 'stop' } }
-          },
-        }),
+        prepareCall: async (args) => {
+          llmCallArgs.push(args)
+          return {
+            config: {},
+            stream: async function* () {
+              yield {
+                type: 'text-delta',
+                text: '{"title":"漏乘内层导数","detail":"复合函数求导逐层乘","subject":"math","summary":"链式法则漏乘内层"}',
+              }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            },
+          }
+        },
       },
       dshGo,
-    })
+    }
+    const ctx = makeMockCtx(baseServices)
 
     mod.apply(ctx, {
       storeRoot: dir,
-      autoConsolidate: false,
       ankiScanConfig: { directPaths: [autoAnkiPath], scanDirs: [] },
+      tsvExportDirs: [dir],
     })
 
-    // 0. Empty study-memory screen is a calm emptyState with archive-now, NOT a giant open form.
+    // 0. Empty study-memory screen has emptyState + 2 collapsed sections (Settings & manual form).
     const emptyStore = createStudyStore({ rootDir: dir })
+    assert.equal(emptyStore.getSettings().auto_archive, false)
+    assert.equal(emptyStore.getSettings().auto_consolidate, false)
     const memEmptyView = memoryPanelView(emptyStore, {}, { locale: 'zh-CN', features: ['files'] })
     assert.equal(memEmptyView.children[0].type, 'emptyState')
     assert.equal(memEmptyView.children[0].action.action, 'archive-now')
     assert.equal(memEmptyView.children[1].type, 'collapsible')
     assert.equal(memEmptyView.children[1].expanded, false)
+    assert.equal(memEmptyView.children[2].type, 'collapsible')
+    assert.equal(memEmptyView.children[2].expanded, false)
 
     // 1. Blank chat log-mistake opens native form directly.
     const blankRes = actions.get('log-mistake')({ sessionId: 'chat-empty' }, { locale: 'zh-CN' })
     assert.deepEqual(blankRes, { type: 'open', page: 'panel:study-memory' })
 
-    // 2. Active chat log-mistake runs pending background distill and returns only patch + toast.
+    // 2. Active chat log-mistake runs pending background distill and strips reasoningEffort.
     const activeRes = actions.get('log-mistake')({ sessionId: 'chat-active' }, { locale: 'zh-CN' })
     assert.ok(activeRes.pending)
     const deferred = await activeRes.result(new AbortController().signal)
     assert.ok(Array.isArray(deferred))
     assert.deepEqual(deferred.map((e) => e.type), ['patch', 'toast'])
     assert.match(deferred[1].text, /漏乘内层导数/)
+    assert.equal(llmCallArgs.length, 1)
+    assert.equal('reasoningEffort' in llmCallArgs[0], false)
 
-    // 3. Inline mistake form & resolve-mistake in study-memory panel.
+    // 2b. Per-session prompt injection (<= 1100 chars when on, 0 chars when off via toggle or /study off).
+    assert.ok(promptEntry)
+    const activePrompt = promptEntry.text({ agent: { session: { id: 'chat-active' } } })
+    assert.ok(activePrompt.length > 0 && activePrompt.length <= 1100)
+    const toggledOff = actions.get('toggle-study-mode')({ sessionId: 'chat-active' }, { locale: 'zh-CN' })
+    assert.equal(toggledOff[0].type, 'refresh')
+    assert.equal(promptEntry.text({ agent: { session: { id: 'chat-active' } } }), '')
+    assert.match(buildStripData(emptyStore.getStats(), 'zh-CN', { studyEnabled: false }).text, /已暂停/)
+
+    assert.ok(studyCommand)
+    await studyCommand.handler({ rawInput: 'on', session: { id: 'chat-active' } })
+    assert.ok(promptEntry.text({ agent: { session: { id: 'chat-active' } } }).length > 0)
+    await studyCommand.handler({ rawInput: 'off', session: { id: 'chat-active' } })
+    assert.equal(promptEntry.text({ agent: { session: { id: 'chat-active' } } }), '')
+    await studyCommand.handler({ rawInput: 'on', session: { id: 'chat-active' } })
+
+    // 3. Settings form toggle + inline mistake form & resolve-mistake.
+    const savedSettings = panels.get('study-memory').actions['save-settings'](
+      { sessionId: 'chat-active' },
+      {
+        locale: 'zh-CN',
+        value: {
+          values: {
+            'data.settingsForm.sessionStudyMode': true,
+            'data.settingsForm.defaultStudyMode': true,
+            'data.settingsForm.autoArchive': true,
+            'data.settingsForm.autoConsolidate': false,
+          },
+        },
+      },
+    )
+    assert.equal(savedSettings[0].type, 'patch')
+    assert.equal(emptyStore.getSettings().auto_archive, true)
+
     const addErr = panels.get('study-memory').actions['add-mistake'](
       {},
       {
@@ -352,41 +470,103 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
     assert.equal(resolved[0].type, 'refresh')
     assert.equal(store.listMistakes({ status: 'active' }).some((m) => m.id === addedItem.id), false)
 
-    // 4. Empty vocab panel opens word-pack selector instead of gating behind Anki.
+    // 4. Empty vocab panel opens word-pack selector with batch choices instead of gating behind Anki.
     const vocEmptyView = panels.get('anki-vocab').view({ sessionId: 's1' }, { locale: 'zh-CN', features: ['files'] })
     assert.equal(vocEmptyView.v, 2)
     assert.equal(vocEmptyView.accent, 'app')
     assert.equal(JSON.stringify(vocEmptyView).includes('"chips"'), true)
     assert.equal(JSON.stringify(vocEmptyView).includes('"primary"'), false)
 
-    // 5. Import word pack -> flashcard front -> flip -> know / forgot / flag rewrite.
+    // 5. Import word pack (batch 30) -> flashcard front -> flip -> FSRS again / hard / good / flag rewrite.
     const loaded = panels.get('anki-vocab').actions['load-pack'](
       { sessionId: 's1' },
-      { locale: 'zh-CN', value: { values: { 'data.packForm.pack': 'daily_work' } } },
+      { locale: 'zh-CN', value: { values: { 'data.packForm.pack': 'daily_work', 'data.packForm.batch': '30' } } },
     )
     assert.equal(loaded[0].type, 'refresh')
-    assert.ok(store.getStats().vocabCount >= 20)
+    assert.equal(store.getStats().vocabCount, 30)
 
     const frontView = panels.get('anki-vocab').view({ sessionId: 's1' }, { locale: 'zh-CN', features: ['files'] })
     assert.equal(JSON.stringify(frontView).includes('reveal-card'), true)
-    assert.equal(JSON.stringify(frontView).includes('card-know'), false)
+    assert.equal(JSON.stringify(frontView).includes('card-good'), false)
 
     panels.get('anki-vocab').actions['reveal-card']({ sessionId: 's1' }, { locale: 'zh-CN' })
     const backView = panels.get('anki-vocab').view({ sessionId: 's1' }, { locale: 'zh-CN', features: ['files'] })
-    assert.equal(JSON.stringify(backView).includes('card-know'), true)
-    assert.equal(JSON.stringify(backView).includes('card-forgot'), true)
+    assert.equal(JSON.stringify(backView).includes('card-again'), true)
+    assert.equal(JSON.stringify(backView).includes('card-hard'), true)
+    assert.equal(JSON.stringify(backView).includes('card-good'), true)
+    assert.equal(JSON.stringify(backView).includes('card-easy'), true)
     assert.equal(JSON.stringify(backView).includes('card-flag-rewrite'), true)
+    assert.equal(JSON.stringify(backView).includes('edit-mnemonic'), true)
+    assert.equal(JSON.stringify(backView).includes('toggle-style-sample'), true)
 
-    panels.get('anki-vocab').actions['card-forgot']({ sessionId: 's1' }, { locale: 'zh-CN' })
-    panels.get('anki-vocab').actions['card-know']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    // Inline hook edit & style sample toggle
+    const edited = panels.get('anki-vocab').actions['edit-mnemonic'](
+      { sessionId: 's1' },
+      { locale: 'zh-CN', value: { values: { 'data.editHookForm.mnemonic': '自写拆解示例：拼写挂钩含义很清晰' } } },
+    )
+    assert.equal(edited[0].type, 'refresh')
+    const stylePinned = panels.get('anki-vocab').actions['toggle-style-sample']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.equal(stylePinned[0].type, 'refresh')
+    assert.equal(store.getStyleSamples(4).length >= 1, true)
 
-    // 6. Manual add-word form (non-English concept)
+    // Save local FSRS pacing settings
+    const fsrsSaved = panels.get('anki-vocab').actions['save-fsrs-settings'](
+      { sessionId: 's1' },
+      { locale: 'zh-CN', value: { values: { 'data.fsrsForm.dailyNewLimit': '10', 'data.fsrsForm.fsrsRetention': '0.95' } } },
+    )
+    assert.equal(fsrsSaved[0].type, 'refresh')
+    assert.equal(store.getSettings().daily_new_limit, 10)
+    assert.equal(store.getSettings().fsrs_retention, 0.95)
+
+    panels.get('anki-vocab').actions['card-again']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    panels.get('anki-vocab').actions['card-hard']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    panels.get('anki-vocab').actions['card-good']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    panels.get('anki-vocab').actions['card-easy']({ sessionId: 's1' }, { locale: 'zh-CN' })
+
+    // Undo restores the last reviewed card immediately
+    const undone = panels.get('anki-vocab').actions['undo-review']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.equal(undone[0].type, 'refresh')
+    assert.match(undone[1].text, /已撤回/)
+
+    // Boost +10 daily new quota
+    const boosted = panels.get('anki-vocab').actions['boost-new-quota']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.equal(boosted[0].type, 'refresh')
+    assert.equal(store.getVocabProgress().effectiveNewLimit, 20)
+
+    // 5b. Search, paging, and delete-word
+    const nextPg = panels.get('anki-vocab').actions['vocab-next-page']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.equal(nextPg.type, 'patch')
+    const prevPg = panels.get('anki-vocab').actions['vocab-prev-page']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.equal(prevPg.type, 'patch')
+    const searched = panels.get('anki-vocab').actions['search-vocab'](
+      { sessionId: 's1' },
+      { locale: 'zh-CN', value: { values: { 'data.searchForm.query': '', 'data.searchForm.filter': 'mastered' } } },
+    )
+    assert.equal(searched.type, 'patch')
+    assert.equal(searched.data.wordItems.length >= 1, true)
+
+    // 6. Manual add-word form (non-English concept) + delete-word
     const addWord = panels.get('anki-vocab').actions['add-word'](
       { sessionId: 's1' },
       { locale: 'zh-CN', value: { values: { 'data.addWordForm.word': 'エフェメラル', 'data.addWordForm.meaning': '短暂的', 'data.addWordForm.mnemonic': '片假名联想' } } },
     )
     assert.equal(addWord[0].type, 'refresh')
     assert.equal(store.listVocab({ limit: 60 }).words.some((w) => w.word === 'エフェメラル'), true)
+    const deleted = panels.get('anki-vocab').actions['delete-word']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.equal(deleted[0].type, 'refresh')
+    assert.equal(store.listVocab({ limit: 60 }).words.some((w) => w.word === 'エフェメラル'), false)
+
+    // 6b. Export TSV file straight to configured Download dir & save custom Anki path
+    const exportedFile = panels.get('anki-vocab').actions['export-tsv-file']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.match(exportedFile.toast, /已导出/)
+    assert.match(readFileSync(join(dir, 'dsh-go-study-anki.tsv'), 'utf8'), /^#separator:tab/m)
+
+    const savedAnkiPath = panels.get('anki-vocab').actions['save-anki-path'](
+      { sessionId: 's1' },
+      { locale: 'zh-CN', value: { values: { 'data.ankiPathForm.path': autoAnkiPath } } },
+    )
+    assert.equal(savedAnkiPath[0].type, 'patch')
+    assert.equal(store.getSettings().anki_custom_path, autoAnkiPath)
 
     // 7. One-tap AnkiDroid auto-scan & incremental sync on file change
     const sync1 = panels.get('anki-vocab').actions['sync-anki']({ sessionId: 's1' }, { locale: 'zh-CN' })
@@ -429,7 +609,26 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
     assert.equal(memLegacy.v, undefined)
     assert.equal(vocLegacy.v, undefined)
 
-    // 10. Auto-archiver skips study_remember turns, ignores chatter, and archives real practice on turn/end.
+    // 10. Auto-archiver defaults OFF, pre-filters chatter/code locally (0 LLM calls), strips reasoningEffort.
+    assert.equal(
+      looksLikeStudyDialogue([{ role: 'user', text: '今天天气真不错，周末打算去郊区爬山吃火锅呢' }]),
+      false,
+    )
+    assert.equal(
+      looksLikeStudyDialogue([
+        { role: 'user', text: '帮我修个 bug' },
+        { role: 'assistant', text: '```js\nconst a = 1\nconsole.log(a)\n```' },
+      ]),
+      false,
+    )
+    assert.equal(
+      looksLikeStudyDialogue([
+        { role: 'user', text: '这道概率题条件概率我算反了，帮我看看错因' },
+        { role: 'assistant', text: '分母应该是已知事件 B 的概率。' },
+      ]),
+      true,
+    )
+
     const archiveEvents = [
       { type: 'user/message', surfaceOp: 'append', data: { content: [{ type: 'text', text: '这道概率题条件概率我算反了' }] } },
       { type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: '分母应该是已知事件 B 的概率，而不是 A。' }] } } },
@@ -438,7 +637,23 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
       hasStudyRememberCall([{ type: 'tool/call', data: { name: 'study_remember' } }]),
       true,
     )
+    const disabledArchiver = createAutoArchiver(store, {}, () => false, { debounceMs: 5 })
+    const disabledRes = await disabledArchiver.archiveSession({ id: 'sess-off', snapshotEvents: () => archiveEvents })
+    assert.equal(disabledRes.status, 'disabled')
+    disabledArchiver.dispose()
+
     const archiver = createAutoArchiver(store, {}, () => true, { debounceMs: 5 })
+    let chatterCalls = 0
+    const fakeChatterRoute = {
+      provider: 'mock',
+      model: 'mock-flash',
+      llm: {
+        prepareCall: async () => {
+          chatterCalls += 1
+          return makeFakeRoute('{"relevant":false}').llm.prepareCall()
+        },
+      },
+    }
     const fakeChatterSession = {
       id: 'sess-chatter',
       snapshotEvents: () => [
@@ -448,20 +663,35 @@ test('plugin 0.2.0 supports native flashcard, word packs, silent mistake logging
     }
     const beforeMistakes = store.getStats().activeMistakes
     const chatterRes = await archiver.archiveSession(fakeChatterSession, {
-      route: makeFakeRoute('{"relevant":false}'),
+      route: fakeChatterRoute,
     })
-    assert.equal(chatterRes.status, 'irrelevant')
+    assert.equal(chatterRes.status, 'skipped_non_study')
+    assert.equal(chatterCalls, 0)
     assert.equal(store.getStats().activeMistakes, beforeMistakes)
 
+    const archiveArgs = []
+    const fakeStudyRoute = {
+      provider: 'mock',
+      model: 'mock-flash',
+      reasoningEffort: 'high',
+      llm: {
+        prepareCall: async (args) => {
+          archiveArgs.push(args)
+          return makeFakeRoute(
+            '{"relevant":true,"record":{"topic":"条件概率","subject":"math","summary":"条件概率分母取错，纠正后理解"},"mistakes":[{"title":"条件概率分母写反","detail":"P(A|B) 分母是 P(B)","subject":"math"}],"words":[{"word":"conditional","meaning":"条件的","mnemonic":"con + dition 条件"}]}',
+          ).llm.prepareCall()
+        },
+      },
+    }
     const fakeStudySession = { id: 'sess-study', snapshotEvents: () => archiveEvents }
     const studyRes = await archiver.archiveSession(fakeStudySession, {
-      route: makeFakeRoute(
-        '{"relevant":true,"record":{"topic":"条件概率","subject":"math","summary":"条件概率分母取错，纠正后理解"},"mistakes":[{"title":"条件概率分母写反","detail":"P(A|B) 分母是 P(B)","subject":"math"}],"words":[{"word":"conditional","meaning":"条件的","mnemonic":"con + dition 条件"}]}',
-      ),
+      route: fakeStudyRoute,
     })
     assert.equal(studyRes.status, 'archived')
     assert.equal(studyRes.addedMistakes, 1)
     assert.equal(studyRes.addedWords, 1)
+    assert.equal(archiveArgs.length, 1)
+    assert.equal('reasoningEffort' in archiveArgs[0], false)
     assert.equal(store.getSessionArchiveSeq('sess-study'), 2)
 
     // Repeat call with unchanged seq should return empty (no duplicate LLM call).
