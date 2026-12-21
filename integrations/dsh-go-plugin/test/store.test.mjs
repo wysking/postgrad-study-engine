@@ -312,8 +312,8 @@ test('daily new quota, rollover, boost, 7-day trend, streak, undo, and style sam
     assert.equal(q.progress.effectiveNewLimit, 12)
     assert.equal(q.dueNewCount, 2)
 
-    // Cross 04:00 rollover next day: extra quota resets, streak increments to 2
-    clock = new Date('2026-12-19T02:00:00Z') // 10:00+08 -> 2026-12-19
+    // Cross 04:00 rollover next day (safe in both UTC and UTC+8): extra quota resets, streak increments to 2
+    clock = new Date('2026-12-19T10:00:00Z') // 10:00 UTC / 18:00+08 -> 2026-12-19
     q = store.getFlashcardQueue()
     assert.equal(q.progress.extraNewQuota, 0)
     assert.equal(q.progress.effectiveNewLimit, 2)
