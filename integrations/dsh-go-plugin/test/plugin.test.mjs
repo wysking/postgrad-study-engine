@@ -301,13 +301,13 @@ test('reviewer consolidates memory, distills mistake, and rewrites single/batch 
   }
 })
 
-test('plugin 0.4.0 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, opt-in background tasks, per-chat toggle, search/paging, and TSV export', async () => {
+test('plugin 0.4.1 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, opt-in background tasks, per-chat toggle, search/paging, and TSV export', async () => {
   ensureToolsStub()
   const mod = await import(pathToFileURL(join(PLUGIN_ROOT, 'lib/index.mjs')).href)
   assert.equal(mod.inject.includes('dshGo'), false)
 
   const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.4.0')
+  assert.equal(pkg.version, '0.4.1')
   assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
   assert.equal(pkg.dshGo.contributes['session.actions'][0].id, 'toggle-study-mode')
 
