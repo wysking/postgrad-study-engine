@@ -9,6 +9,7 @@ import { deflateRawSync, zstdCompressSync } from 'node:zlib'
 import test from 'node:test'
 import { buildStudyPromptBlock } from '../lib/prompt.mjs'
 import {
+  buildAskAiMnemonicPrompt,
   buildMnemonicPrompt,
   consolidateMemory,
   createAutoArchiver,
@@ -17,13 +18,14 @@ import {
   hasStudyRememberCall,
   looksLikeStudyDialogue,
   MNEMONIC_SYSTEM,
+  REWRITE_ANGLES,
   rewriteFlaggedMnemonics,
   rewriteSingleMnemonic,
 } from '../lib/reviewer.mjs'
 import { createStudyStore } from '../lib/store.mjs'
 import { toolCard } from '../lib/tool-card.mjs'
-import { buildStripData, memoryPanelData, memoryPanelView, vocabPanelData, vocabPanelView } from '../lib/views.mjs'
-import { lintMnemonic, WORD_PACKS } from '../lib/wordbooks.mjs'
+import { buildStripData, memoryPanelData, memoryPanelView, recallToolCard, rememberToolCard, vocabPanelData, vocabPanelView, vocabToolCard } from '../lib/views.mjs'
+import { getWordPack, lintMnemonic, WORD_PACKS } from '../lib/wordbooks.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(HERE, '..')
@@ -140,40 +142,49 @@ function makeTinyColpkg(dir) {
   return Buffer.concat([local, compressed, cd, eocd])
 }
 
-test('built-in word packs cover 4 categories with 500 unique words each and pass mnemonic quality lint', () => {
-  assert.deepEqual(WORD_PACKS.map((p) => p.id), ['cet', 'postgrad', 'ielts_toefl', 'daily_work'])
-  let grandTotal = 0
+test('built-in wordbooks load 5 full ECDICT books, keep all refined hooks lint-clean, and support cet alias', () => {
+  assert.deepEqual(WORD_PACKS.map((p) => p.id), ['postgrad', 'cet4', 'cet6', 'ielts_toefl', 'daily_work'])
+  assert.equal(getWordPack('cet').id, 'cet4')
+
+  const minExpected = {
+    postgrad: 4500,
+    cet4: 3500,
+    cet6: 4500,
+    ielts_toefl: 7000,
+    daily_work: 1800,
+  }
   const failures = []
+  const uniqueHooks = new Set()
+  let totalWords = 0
+  let totalPhonetic = 0
+
   for (const pack of WORD_PACKS) {
-    assert.equal(pack.words.length, 500)
+    assert.ok(pack.words.length >= minExpected[pack.id], `${pack.id} too small: ${pack.words.length}`)
+    assert.equal(pack.words.length, pack.count, `${pack.id} meta count mismatch`)
     const unique = new Set(pack.words.map((w) => w.word.toLowerCase()))
-    assert.equal(unique.size, 500)
-    grandTotal += pack.words.length
-    const prefixCounts = new Map()
+    assert.equal(unique.size, pack.words.length, `${pack.id} has duplicate words`)
+    totalWords += pack.words.length
+
+    let refinedCount = 0
     for (const w of pack.words) {
-      assert.ok(w.word && w.meaning && w.mnemonic)
-      const check = lintMnemonic(w.word, w.meaning, w.mnemonic)
-      if (!check.ok) {
-        failures.push(`${pack.id}:${w.word}:${check.reasons.join(',')}:${w.mnemonic}`)
-      }
-      const p6 = [...w.mnemonic].slice(0, 6).join('')
-      prefixCounts.set(p6, (prefixCounts.get(p6) || 0) + 1)
-    }
-    let maxPrefixCount = 0
-    let maxPrefix = ''
-    for (const [prefix, cnt] of prefixCounts.entries()) {
-      if (cnt > maxPrefixCount) {
-        maxPrefixCount = cnt
-        maxPrefix = prefix
+      assert.ok(w.word && w.meaning, `${pack.id}:${w.word} missing word or meaning`)
+      if (w.phonetic) totalPhonetic += 1
+      if (w.mnemonic) {
+        refinedCount += 1
+        uniqueHooks.add(`${w.word.toLowerCase()}::${w.mnemonic}`)
+        const check = lintMnemonic(w.word, w.meaning, w.mnemonic)
+        if (!check.ok) {
+          failures.push(`${pack.id}:${w.word}:${check.reasons.join(',')}:${w.mnemonic}`)
+        }
       }
     }
-    assert.ok(
-      maxPrefixCount <= 12,
-      `Pack ${pack.id} repeats 6-char prefix "${maxPrefix}" ${maxPrefixCount} times`,
-    )
+    assert.equal(refinedCount, pack.refinedHooks, `${pack.id} refined hook count mismatch`)
+    assert.ok(refinedCount >= 500, `${pack.id} should preserve >= 500 refined hooks`)
   }
   assert.equal(failures.length, 0, `Mnemonic lint failures (${failures.length}):\n${failures.slice(0, 20).join('\n')}`)
-  assert.equal(grandTotal, 2000)
+  assert.ok(totalWords > 25000, `Expected >25k total entries across 5 wordbooks, got ${totalWords}`)
+  assert.ok(totalPhonetic > 24000, `Expected phonetic data coverage, got ${totalPhonetic}`)
+  assert.ok(uniqueHooks.size >= 1800, `Expected ~2000 preserved unique refined hooks, got ${uniqueHooks.size}`)
 })
 
 test('toolCard catches errors, strips undefined/NaN, and enforces 8 KiB cap', () => {
@@ -295,19 +306,71 @@ test('reviewer consolidates memory, distills mistake, and rewrites single/batch 
     assert.match(capturedPrompt, /lucid/)
     assert.match(capturedPrompt, /用户偏好风格样本/)
     assert.match(capturedPrompt, /坦诚见底/)
+    assert.match(capturedPrompt, /已否决的旧助记/)
+    assert.match(capturedPrompt, /本轮强制创意角度/)
     assert.match(buildMnemonicPrompt([{ word: 'a', meaning: 'b', oldMnemonic: '旧' }], []), /旧/)
+
+    // Consecutive rewrites rotate angles, record rejected_mnemonics, support plain-text fallback, and retry duplicates.
+    store.upsertWord({ word: 'alternative', phonetic: 'ɔːlˈtɜːnətɪv', meaning: '替代的；备选方案', mnemonic: 'alter(另一个)+native(本土的)→替代方案', source: 'pack' })
+    const seenAngles = []
+    let callIdx = 0
+    const rotatingRoute = {
+      provider: 'mock',
+      model: 'mock-flash',
+      llm: {
+        prepareCall: async () => ({
+          config: {},
+          stream: async function* (opts) {
+            callIdx += 1
+            const txt = opts.messages[0].content[0].text
+            const matched = REWRITE_ANGLES.find((a) => txt.includes(a.label))
+            seenAngles.push(matched?.id)
+            if (callIdx === 1) {
+              // Single JSON object response
+              yield { type: 'text-delta', text: '{"word":"alternative","mnemonic":"谐音“奥特那踢我”：主力不在只好找替补上阵"}' }
+            } else if (callIdx === 2) {
+              // Duplicate old hook forces retry with next angle
+              yield { type: 'text-delta', text: '[{"word":"alternative","mnemonic":"谐音“奥特那踢我”：主力不在只好找替补上阵"}]' }
+            } else {
+              // Plain-text fallback on max-tokens truncation
+              yield { type: 'text-delta', text: '助记：点外卖主食售罄，弹出的第二选项就是备选方案' }
+              yield { type: 'finish', reason: { kind: 'max-tokens' } }
+              return
+            }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }),
+      },
+    }
+    const r1 = await rewriteSingleMnemonic(store, {}, 'alternative', { route: rotatingRoute })
+    assert.equal(r1.status, 'updated')
+    assert.equal(r1.word.mnemonic_rewrite_count, 1)
+    assert.ok(r1.word.rejected_mnemonics.includes('alter(另一个)+native(本土的)→替代方案'))
+
+    const r2 = await rewriteSingleMnemonic(store, {}, 'alternative', { route: rotatingRoute })
+    assert.equal(r2.status, 'updated')
+    assert.equal(r2.word.mnemonic_rewrite_count, 2)
+    assert.match(r2.word.mnemonic, /第二选项/)
+    assert.notEqual(seenAngles[0], seenAngles[1])
+    assert.notEqual(seenAngles[1], seenAngles[2])
+
+    const askPrompt = buildAskAiMnemonicPrompt(r2.word, 'zh-CN')
+    assert.match(askPrompt, /alternative/)
+    assert.match(askPrompt, /ɔːlˈtɜːnətɪv/)
+    assert.match(askPrompt, /study_vocab/)
+    assert.match(askPrompt, /避开我之前嫌弃过的旧助记/)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
-test('plugin 0.4.1 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, opt-in background tasks, per-chat toggle, search/paging, and TSV export', async () => {
+test('plugin 0.5.0 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbooks, opt-in background tasks, per-chat toggle, search/paging, backup/restore, and feedback', async () => {
   ensureToolsStub()
   const mod = await import(pathToFileURL(join(PLUGIN_ROOT, 'lib/index.mjs')).href)
   assert.equal(mod.inject.includes('dshGo'), false)
 
   const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.4.1')
+  assert.equal(pkg.version, '0.5.0')
   assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
   assert.equal(pkg.dshGo.contributes['session.actions'][0].id, 'toggle-study-mode')
 
@@ -470,20 +533,22 @@ test('plugin 0.4.1 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, 
     assert.equal(resolved[0].type, 'refresh')
     assert.equal(store.listMistakes({ status: 'active' }).some((m) => m.id === addedItem.id), false)
 
-    // 4. Empty vocab panel opens word-pack selector with batch choices instead of gating behind Anki.
+    // 4. Empty vocab panel opens full wordbook selector (no batch picker).
     const vocEmptyView = panels.get('anki-vocab').view({ sessionId: 's1' }, { locale: 'zh-CN', features: ['files'] })
     assert.equal(vocEmptyView.v, 2)
     assert.equal(vocEmptyView.accent, 'app')
-    assert.equal(JSON.stringify(vocEmptyView).includes('"chips"'), true)
-    assert.equal(JSON.stringify(vocEmptyView).includes('"primary"'), false)
+    const emptyJson = JSON.stringify(vocEmptyView)
+    assert.equal(emptyJson.includes('"chips"'), true)
+    assert.equal(emptyJson.includes('packForm.batch'), false)
+    assert.equal(emptyJson.includes('"primary"'), false)
 
-    // 5. Import word pack (batch 30) -> flashcard front -> flip -> FSRS again / hard / good / flag rewrite.
+    // 5. Import full wordbook (daily_work = 2,000 words) -> flashcard front -> flip -> 2x2 ratings & collapsible tools.
     const loaded = panels.get('anki-vocab').actions['load-pack'](
       { sessionId: 's1' },
-      { locale: 'zh-CN', value: { values: { 'data.packForm.pack': 'daily_work', 'data.packForm.batch': '30' } } },
+      { locale: 'zh-CN', value: { values: { 'data.packForm.pack': 'daily_work' } } },
     )
     assert.equal(loaded[0].type, 'refresh')
-    assert.equal(store.getStats().vocabCount, 30)
+    assert.equal(store.getStats().vocabCount, 2000)
 
     const frontView = panels.get('anki-vocab').view({ sessionId: 's1' }, { locale: 'zh-CN', features: ['files'] })
     assert.equal(JSON.stringify(frontView).includes('reveal-card'), true)
@@ -491,13 +556,36 @@ test('plugin 0.4.1 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, 
 
     panels.get('anki-vocab').actions['reveal-card']({ sessionId: 's1' }, { locale: 'zh-CN' })
     const backView = panels.get('anki-vocab').view({ sessionId: 's1' }, { locale: 'zh-CN', features: ['files'] })
-    assert.equal(JSON.stringify(backView).includes('card-again'), true)
-    assert.equal(JSON.stringify(backView).includes('card-hard'), true)
-    assert.equal(JSON.stringify(backView).includes('card-good'), true)
-    assert.equal(JSON.stringify(backView).includes('card-easy'), true)
-    assert.equal(JSON.stringify(backView).includes('card-flag-rewrite'), true)
-    assert.equal(JSON.stringify(backView).includes('edit-mnemonic'), true)
-    assert.equal(JSON.stringify(backView).includes('toggle-style-sample'), true)
+    const backJson = JSON.stringify(backView)
+    assert.equal(backJson.includes('card-again'), true)
+    assert.equal(backJson.includes('card-hard'), true)
+    assert.equal(backJson.includes('card-good'), true)
+    assert.equal(backJson.includes('card-easy'), true)
+    assert.equal(backJson.includes('card-flag-rewrite'), true)
+    assert.equal(backJson.includes('ask-ai-mnemonic'), true)
+    assert.equal(backJson.includes('reset-word-progress'), true)
+    assert.equal(backJson.includes('edit-mnemonic'), true)
+    assert.equal(backJson.includes('toggle-style-sample'), true)
+    assert.equal(backJson.includes('cardIntervals'), false)
+    // Verify rating buttons are split into two 2-item side-by-side rows and utility tools are collapsed.
+    const cardsTab = backView.children[0].items[0].children
+    const actionRows = cardsTab.filter((n) => n.type === 'actions')
+    assert.equal(actionRows.length, 2)
+    assert.equal(actionRows[0].items.length, 2)
+    assert.equal(actionRows[1].items.length, 2)
+    assert.match(actionRows[0].items[0].label, /忘了 /)
+    assert.match(actionRows[1].items[0].label, /认识 /)
+    assert.equal(actionRows[0].items[0].label.includes('·'), false)
+    const toolsCollapse = cardsTab.find((n) => n.type === 'collapsible')
+    assert.ok(toolsCollapse && toolsCollapse.expanded === false)
+    const toolsJson = JSON.stringify(toolsCollapse)
+    assert.equal(toolsJson.includes('card-flag-rewrite'), true)
+    assert.equal(toolsJson.includes('ask-ai-mnemonic'), true)
+    assert.equal(toolsJson.includes('🚩'), false)
+    assert.equal(toolsJson.includes('★'), false)
+
+    const askRes = panels.get('anki-vocab').actions['ask-ai-mnemonic']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.ok(typeof askRes.insert === 'string' && askRes.insert.includes('study_vocab'))
 
     // Inline hook edit & style sample toggle
     const edited = panels.get('anki-vocab').actions['edit-mnemonic'](
@@ -568,7 +656,7 @@ test('plugin 0.4.1 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, 
     assert.equal(boosted[0].type, 'refresh')
     assert.equal(store.getVocabProgress().effectiveNewLimit, 20)
 
-    // 5b. Search, paging, and delete-word
+    // 5b. Search, paging, and delete-word / reset-word-progress
     const nextPg = panels.get('anki-vocab').actions['vocab-next-page']({ sessionId: 's1' }, { locale: 'zh-CN' })
     assert.equal(nextPg.type, 'patch')
     const prevPg = panels.get('anki-vocab').actions['vocab-prev-page']({ sessionId: 's1' }, { locale: 'zh-CN' })
@@ -580,21 +668,97 @@ test('plugin 0.4.1 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, 
     assert.equal(searched.type, 'patch')
     assert.equal(searched.data.wordItems.length >= 1, true)
 
+    const resetRes = panels.get('anki-vocab').actions['reset-word-progress']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.equal(resetRes[0].type, 'refresh')
+    assert.match(resetRes[1].text, /已重置进度/)
+
     // 6. Manual add-word form (non-English concept) + delete-word
     const addWord = panels.get('anki-vocab').actions['add-word'](
       { sessionId: 's1' },
       { locale: 'zh-CN', value: { values: { 'data.addWordForm.word': 'エフェメラル', 'data.addWordForm.meaning': '短暂的', 'data.addWordForm.mnemonic': '片假名联想' } } },
     )
     assert.equal(addWord[0].type, 'refresh')
-    assert.equal(store.listVocab({ limit: 60 }).words.some((w) => w.word === 'エフェメラル'), true)
+    assert.equal(store.listVocab({ limit: 5000 }).words.some((w) => w.word === 'エフェメラル'), true)
     const deleted = panels.get('anki-vocab').actions['delete-word']({ sessionId: 's1' }, { locale: 'zh-CN' })
     assert.equal(deleted[0].type, 'refresh')
-    assert.equal(store.listVocab({ limit: 60 }).words.some((w) => w.word === 'エフェメラル'), false)
+    assert.equal(store.listVocab({ limit: 5000 }).words.some((w) => w.word === 'エフェメラル'), false)
 
-    // 6b. Export TSV file straight to configured Download dir & save custom Anki path
+    // 6b. Export TSV file + full JSON backup straight to configured Download dir & save custom Anki path
     const exportedFile = panels.get('anki-vocab').actions['export-tsv-file']({ sessionId: 's1' }, { locale: 'zh-CN' })
     assert.match(exportedFile.toast, /已导出/)
     assert.match(readFileSync(join(dir, 'dsh-go-study-anki.tsv'), 'utf8'), /^#separator:tab/m)
+
+    const backupOut = panels.get('study-memory').actions['backup-data']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.match(backupOut.toast, /已备份到下载目录/)
+
+    // 6c. Full profile display (>600 chars, no truncation), mis-tap delete actions, and author feedback
+    const longProfile = [
+      '### 最近在学什么',
+      '最近一直在系统梳理考研高数与英语阅读词汇。'.repeat(12),
+      '### 最常踩的错因',
+      '换元积分时偶尔漏改上下限，概率题分母需要再确认。'.repeat(12),
+    ].join('\n')
+    store.saveDailyReview({
+      contextText: longProfile,
+      dailyText: longProfile,
+      processedRecordIds: [],
+      dayKey: '2026-12-23',
+    })
+    const memFullView = memoryPanelView(store, {}, { locale: 'zh-CN', features: ['files'] })
+    const profileTabJson = JSON.stringify(memFullView.children[1].items[1])
+    assert.equal(profileTabJson.includes('最近在学什么'), true)
+    assert.equal(profileTabJson.includes('最常踩的错因'), true)
+    assert.equal(profileTabJson.includes('…'), false)
+    assert.equal(profileTabJson.includes('概率题分母需要再确认。'), true)
+
+    // Mis-tap mistake decrement / delete & record delete
+    const mist1 = store.addOrBumpMistake({ title: '手滑错因测试', detail: '误点了两次' }).mistake
+    store.addOrBumpMistake({ title: '手滑错因测试', detail: '误点了两次' })
+    const decRes = panels.get('study-memory').actions['decrement-mistake']({}, { locale: 'zh-CN', value: { id: mist1.id } })
+    assert.equal(decRes[0].type, 'refresh')
+    assert.equal(store.listMistakes({ status: 'active' }).find((m) => m.id === mist1.id).count, 1)
+    const delMistRes = panels.get('study-memory').actions['delete-mistake']({}, { locale: 'zh-CN', value: { id: mist1.id } })
+    assert.equal(delMistRes[0].type, 'refresh')
+    assert.equal(store.listMistakes({ status: 'active' }).some((m) => m.id === mist1.id), false)
+
+    const recToDel = store.addRecord({ summary: '手滑保存的一条临时记录' }).record
+    const delRecRes = panels.get('study-memory').actions['delete-record']({}, { locale: 'zh-CN', value: { id: recToDel.record_id } })
+    assert.equal(delRecRes[0].type, 'patch')
+    assert.equal(store.listRecords().some((r) => r.record_id === recToDel.record_id), false)
+
+    // Author feedback (GitHub Issue pre-filled URL + copy-only channel, no private study content)
+    const fbGit = panels.get('study-memory').actions['submit-feedback-github'](
+      {},
+      {
+        locale: 'zh-CN',
+        value: { values: { 'data.feedbackForm.kind': 'bug', 'data.feedbackForm.channel': 'github', 'data.feedbackForm.detail': '换助记第二次提示未完成', 'data.feedbackForm.includeDiag': true } },
+      },
+    )
+    assert.equal(fbGit[0].type, 'copy')
+    assert.equal(fbGit[1].type, 'link')
+    assert.match(fbGit[1].url, /^https:\/\/github\.com\/wysking\/postgrad-study-engine\/issues\/new\?/)
+    assert.equal(fbGit[0].text.includes('dsh-go-study v0.5.0'), true)
+    assert.equal(fbGit[0].text.includes('概率题分母需要再确认'), false)
+
+    const fbCopyChannel = panels.get('study-memory').actions['submit-feedback-github'](
+      {},
+      {
+        locale: 'zh-CN',
+        value: { values: { 'data.feedbackForm.kind': 'vocab', 'data.feedbackForm.channel': 'copy', 'data.feedbackForm.detail': '某个词释义漏了一个常用义项', 'data.feedbackForm.includeDiag': true } },
+      },
+    )
+    assert.equal(fbCopyChannel.some((e) => e.type === 'link'), false)
+    assert.equal(fbCopyChannel[0].type, 'copy')
+    assert.equal(fbCopyChannel[0].text.includes('某个词释义漏了一个常用义项'), true)
+    assert.equal(fbCopyChannel[0].text.includes('dsh-go-study v0.5.0'), true)
+
+    const fbCopy = panels.get('study-memory').actions['copy-feedback'](
+      {},
+      { locale: 'zh-CN', value: { values: { 'data.feedbackForm.kind': 'feature', 'data.feedbackForm.detail': '希望加生词分类', 'data.feedbackForm.includeDiag': false } } },
+    )
+    assert.equal(fbCopy[0].type, 'copy')
+    assert.equal(fbCopy[0].text.includes('希望加生词分类'), true)
+    assert.equal(fbCopy[0].text.includes('node:'), false)
 
     const savedAnkiPath = panels.get('anki-vocab').actions['save-anki-path'](
       { sessionId: 's1' },
@@ -606,7 +770,7 @@ test('plugin 0.4.1 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, 
     // 7. One-tap AnkiDroid auto-scan & incremental sync on file change
     const sync1 = panels.get('anki-vocab').actions['sync-anki']({ sessionId: 's1' }, { locale: 'zh-CN' })
     assert.equal(sync1[0].type, 'refresh')
-    assert.equal(store.listVocab({ limit: 80 }).words.some((w) => w.word === 'pragmatic'), true)
+    assert.equal(store.listVocab({ limit: 5000 }).words.some((w) => w.word === 'pragmatic'), true)
     assert.equal(JSON.stringify(sync1).includes('HIDDEN_HOOK'), false)
 
     const syncSame = panels.get('anki-vocab').actions['sync-anki']({ sessionId: 's1' }, { locale: 'zh-CN' })
@@ -617,7 +781,7 @@ test('plugin 0.4.1 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, 
     utimesSync(autoAnkiPath, future, future)
     const sync2 = panels.get('anki-vocab').actions['sync-anki']({ sessionId: 's1' }, { locale: 'zh-CN' })
     assert.equal(sync2[0].type, 'refresh')
-    assert.equal(store.listVocab({ limit: 80 }).words.some((w) => w.word === 'lucid'), true)
+    assert.equal(store.listVocab({ limit: 5000 }).words.some((w) => w.word === 'lucid'), true)
 
     // 8. Pick file callback fallback still reads & strips Private_Hook
     const pickRes = panels.get('anki-vocab').actions['anki-selected'](
@@ -764,6 +928,144 @@ test('plugin 0.4.1 supports MPC v3.1 pacing, FSRS flashcards, 2,000-word packs, 
     }
 
     for (const cleanup of ctx.effects) cleanup()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('all panel views and tool cards stay within DSH Go v2 schema budgets under heavy load', () => {
+  const ALLOWED_ICONS = new Set([
+    'bolt', 'star', 'sparkle', 'heart', 'flag', 'bookmark', 'pin', 'bell', 'clock', 'alarm',
+    'calendar', 'todo', 'note', 'document', 'folder', 'search', 'code', 'terminal', 'globe', 'chart',
+    'lightbulb', 'book', 'puzzle', 'robot', 'chat', 'mail', 'translate', 'image', 'camera', 'mic',
+    'link', 'summary', 'wrench', 'bug', 'travel', 'school', 'home', 'play', 'refresh', 'archive',
+    'team', 'wallet', 'palette', 'coin', 'money', 'speaker', 'read', 'copy', 'quote', 'share',
+    'edit', 'write', 'save', 'paste', 'add', 'remove', 'delete', 'clear', 'fork', 'regenerate',
+    'reply', 'select-text', 'qr', 'download', 'downloads', 'external', 'info', 'warning', 'check',
+    'done', 'success', 'error', 'question', 'pending', 'running', 'tip', 'list', 'table', 'panel',
+    'sidebar', 'menu', 'more', 'expand', 'collapse', 'file', 'folder-open', 'workspace', 'storage',
+    'pdf', 'zip', 'slides', 'article', 'text', 'diff', 'gallery', 'audio', 'music', 'video',
+    'video-file', 'play-video', 'pause', 'stop', 'replay', 'generate-image', 'generate-video',
+    'diagram', 'plugin', 'bot', 'agent', 'skill', 'model', 'tool', 'workflow', 'goal', 'plan', 'job',
+    'automation', 'command', 'trajectory', 'web', 'web-search', 'browser', 'history', 'time',
+    'today', 'timezone', 'schedule', 'repeat', 'reminder', 'user', 'account', 'group', 'chats',
+    'mention', 'invite', 'announcement', 'reaction', 'poll', 'notification', 'send', 'community',
+    'forum', 'feedback', 'wechat', 'qq', 'telegram', 'discord', 'phone', 'computer', 'cloud',
+    'server', 'power', 'restart', 'retry', 'theme', 'color', 'text-size', 'pet', 'featured', 'badge',
+    'favorite', 'settings',
+  ])
+
+  const checkTree = (label, tree, budget) => {
+    const raw = JSON.stringify(tree)
+    const bytes = Buffer.byteLength(raw, 'utf8')
+    assert.ok(bytes <= budget.maxBytes, `${label} bytes ${bytes} > ${budget.maxBytes}`)
+    let nodes = 0
+    let maxDepth = 0
+    let maxChildren = 0
+    const binds = new Set()
+
+    const walk = (node, depth) => {
+      if (!node || typeof node !== 'object') return
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item, depth)
+        return
+      }
+      if (typeof node.type === 'string') {
+        nodes += 1
+        maxDepth = Math.max(maxDepth, depth)
+        if (typeof node.icon === 'string') {
+          assert.ok(ALLOWED_ICONS.has(node.icon), `${label} unknown icon: ${node.icon}`)
+        }
+        if (typeof node.text === 'string') {
+          assert.ok(node.text.length <= 2000, `${label} text length ${node.text.length} > 2000`)
+        }
+        if (typeof node.bind === 'string') {
+          assert.equal(binds.has(node.bind), false, `${label} duplicate bind: ${node.bind}`)
+          binds.add(node.bind)
+        }
+        if (node.type === 'actions' && Array.isArray(node.items)) {
+          assert.ok(node.items.length <= 4, `${label} actions items ${node.items.length} > 4`)
+          let primaryCount = 0
+          for (const it of node.items) {
+            if (it.icon) assert.ok(ALLOWED_ICONS.has(it.icon), `${label} unknown action icon: ${it.icon}`)
+            if (it.style) assert.ok(it.style === 'primary' || it.style === 'plain', `${label} invalid action style: ${it.style}`)
+            if (it.style === 'primary') primaryCount += 1
+          }
+          assert.ok(primaryCount <= 1, `${label} primary actions ${primaryCount} > 1`)
+        }
+        if (Array.isArray(node.children)) {
+          maxChildren = Math.max(maxChildren, node.children.length)
+          for (const ch of node.children) walk(ch, depth + 1)
+          return
+        }
+        if (node.type === 'tabs' || node.type === 'accordion') {
+          for (const it of node.items || []) {
+            if (Array.isArray(it.children)) {
+              maxChildren = Math.max(maxChildren, it.children.length)
+              for (const ch of it.children) walk(ch, depth + 1)
+            }
+          }
+          return
+        }
+      }
+    }
+    walk(tree, 1)
+    assert.ok(nodes <= budget.maxNodes, `${label} nodes ${nodes} > ${budget.maxNodes}`)
+    assert.ok(maxDepth <= budget.maxDepth, `${label} depth ${maxDepth} > ${budget.maxDepth}`)
+    assert.ok(maxChildren <= budget.maxChildren, `${label} maxChildren ${maxChildren} > ${budget.maxChildren}`)
+  }
+
+  const panelBudget = { maxBytes: 32768, maxNodes: 120, maxDepth: 8, maxChildren: 32 }
+  const cardBudget = { maxBytes: 8192, maxNodes: 40, maxDepth: 6, maxChildren: 16 }
+  const caps = { locale: 'zh-CN', features: ['files'] }
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-budget-'))
+  try {
+    const store = createStudyStore({ rootDir: dir })
+    checkTree('mem-empty', memoryPanelView(store, {}, caps), panelBudget)
+    checkTree('voc-empty', vocabPanelView(store, {}, caps, {}), panelBudget)
+
+    // Heavy load: 5,032 postgrad words, 25 mistakes, 25 records, 1,500-char profile
+    store.importWordPack('postgrad', getWordPack('postgrad').words)
+    for (let i = 0; i < 25; i += 1) {
+      store.addOrBumpMistake({ title: `重载错因标题${i}`, detail: '详细避坑要点说明', subject: '数学' })
+      store.addOrBumpMistake({ title: `重载错因标题${i}` })
+      store.addRecord({ summary: `第${i}条重载学习记录摘要内容`, topic: '刷题复盘', subject_label: '考研' })
+    }
+    store.saveDailyReview({
+      contextText: `### 最近在学什么\n${'考研数学与英语核心词汇持续推进中。'.repeat(25)}\n### 最常踩的错因\n${'换元积分上下限遗漏需要反复核查。'.repeat(25)}`,
+      dailyText: '# 日报',
+      processedRecordIds: [],
+      dayKey: '2026-12-23',
+    })
+    checkTree('mem-heavy', memoryPanelView(store, {}, caps), panelBudget)
+    checkTree('voc-front', vocabPanelView(store, {}, caps, { revealed: false }), panelBudget)
+    checkTree('voc-back', vocabPanelView(store, {}, caps, { revealed: true }), panelBudget)
+
+    // Tool cards
+    checkTree('card-remember', rememberToolCard({ ok: true, kind: 'mistake', headline: '已记错因', detail: '注意边界条件' }), cardBudget)
+    checkTree(
+      'card-recall',
+      recallToolCard({
+        stats: { records: 25, activeMistakes: 25, vocabCount: 5032 },
+        mistakes: [{ title: '换元漏改上下限', subject: 'math', count: 3 }],
+      }),
+      cardBudget,
+    )
+    checkTree(
+      'card-vocab',
+      vocabToolCard({
+        headline: '重点难词',
+        message: '挑出 3 个重点词',
+        words: [{ word: 'alternative', meaning: '备选方案', mnemonic: '谐音联想', flagged: true, lapses: 2 }],
+      }),
+      cardBudget,
+    )
+
+    // Today done view
+    store.updateSettings({ daily_new_limit: 1, adaptive_pacing: false })
+    const firstWord = store.getFlashcardQueue().current.word
+    store.reviewWord(firstWord, 'good')
+    checkTree('voc-done', vocabPanelView(store, {}, caps, { revealed: false }), panelBudget)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

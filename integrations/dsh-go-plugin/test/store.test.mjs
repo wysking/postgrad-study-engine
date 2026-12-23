@@ -418,3 +418,69 @@ test('adaptive MPC v3.1 offline pacing brakes on overload, restarts safely to 6,
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('full backup/restore, expanded markdown summary, resetWordProgress, and decrementMistake work losslessly', () => {
+  const dir1 = mkdtempSync(join(tmpdir(), 'dsh-go-study-bak1-'))
+  const dir2 = mkdtempSync(join(tmpdir(), 'dsh-go-study-bak2-'))
+  try {
+    const s1 = createStudyStore({ rootDir: dir1 })
+    s1.addRecord({ summary: '高数极限等价无穷小练习记录', subject_label: 'math', topic: '极限' })
+    const m = s1.addOrBumpMistake({ title: '洛必达前提漏检', detail: '先确认 0/0 型', subject: 'math' }).mistake
+    s1.addOrBumpMistake({ title: '洛必达前提漏检', detail: '先确认 0/0 型', subject: 'math' })
+    s1.upsertWord({ word: 'abandon', phonetic: 'əˈbændən', meaning: '放弃', mnemonic: 'a+ban+don→放弃' })
+    s1.reviewWord('abandon', 'again')
+    s1.updateMnemonic('abandon', '谐音“阿班蹲”：蹲下不想跑了→放弃', true, { source: 'ai' })
+    s1.saveDailyReview({
+      contextText: '### 最近在学什么\n高数极限与核心单词。\n### 最常踩的错因\n洛必达前提漏检。',
+      dailyText: '# 日报',
+      processedRecordIds: [],
+      dayKey: '2026-12-23',
+    })
+
+    const summary = s1.exportMarkdownSummary()
+    assert.match(summary, /高数极限等价无穷小练习记录/)
+    assert.match(summary, /洛必达前提漏检/)
+    assert.match(summary, /abandon \/əˈbændən\//)
+    assert.match(summary, /打卡连胜/)
+
+    const backup = s1.exportFullBackup()
+    assert.equal(backup.format, 'dsh-go-study-backup')
+
+    // Restore into a fresh empty vault
+    const s2 = createStudyStore({ rootDir: dir2 })
+    const res = s2.importFullBackup(backup)
+    assert.equal(res.records, 1)
+    assert.equal(res.mistakes, 1)
+    assert.equal(res.words, 1)
+    assert.equal(res.restoredContext, true)
+    assert.equal(s2.getLearnerContext().includes('洛必达前提漏检'), true)
+    const restoredWord = s2.listVocab().words[0]
+    assert.equal(restoredWord.phonetic, 'əˈbændən')
+    assert.equal(restoredWord.mnemonic_rewrite_count, 1)
+    assert.equal(restoredWord.rejected_mnemonics.length, 1)
+
+    // Idempotent second restore produces zero duplicates
+    const res2 = s2.importFullBackup(backup)
+    assert.equal(res2.records, 0)
+    assert.equal(res2.mistakes, 0)
+    assert.equal(res2.words, 0)
+
+    // resetWordProgress clears accidental lapses while preserving meaning/phonetic/mnemonic
+    const reset = s2.resetWordProgress('abandon')
+    assert.equal(reset.lapses, 0)
+    assert.equal(reset.mastery, 0)
+    assert.equal(reset.meaning, '放弃')
+    assert.equal(reset.phonetic, 'əˈbændən')
+
+    // decrementMistake reduces count first, then removes entry when count reaches 1
+    const d1 = s2.decrementMistake(m.id)
+    assert.equal(d1.deleted, false)
+    assert.equal(d1.mistake.count, 1)
+    const d2 = s2.decrementMistake(m.id)
+    assert.equal(d2.deleted, true)
+    assert.equal(s2.listMistakes({ status: 'all' }).length, 0)
+  } finally {
+    rmSync(dir1, { recursive: true, force: true })
+    rmSync(dir2, { recursive: true, force: true })
+  }
+})

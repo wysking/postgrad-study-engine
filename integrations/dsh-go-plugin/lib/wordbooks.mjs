@@ -1,45 +1,63 @@
 /**
- * Lazy-loaded high-frequency word packs (4 packs x 500 words = 2,000 words).
- * Stored as standalone JSON files under ./packs/ to keep startup memory minimal.
+ * Lazy-loaded full open-source wordbooks (gzip-compressed JSON under ./packs/).
+ * Combines MIT-licensed ECDICT syllabus coverage with 2,000 preserved refined hooks.
  */
 import { readFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
 
 export const WORD_PACK_META = Object.freeze([
   Object.freeze({
-    id: 'cet',
-    file: 'cet.json',
-    count: 500,
-    label: Object.freeze({ zh: '四六级高频', en: 'CET-4/6 Core' }),
-    description: Object.freeze({ zh: '听力与阅读常考 500 核心词', en: '500 core exam words' }),
+    id: 'postgrad',
+    file: 'postgrad.json.gz',
+    count: 5032,
+    refinedHooks: 1236,
+    label: Object.freeze({ zh: '考研大纲', en: 'Grad Exam' }),
+    description: Object.freeze({ zh: '考研英语完整考纲 + 精修助记', en: 'Full Postgrad syllabus + refined hooks' }),
   }),
   Object.freeze({
-    id: 'postgrad',
-    file: 'postgrad.json',
-    count: 500,
-    label: Object.freeze({ zh: '考研高频', en: 'Grad Exam Core' }),
-    description: Object.freeze({ zh: '学术阅读与长难句 500 进阶词', en: '500 academic reading words' }),
+    id: 'cet4',
+    file: 'cet4.json.gz',
+    count: 3901,
+    refinedHooks: 720,
+    label: Object.freeze({ zh: '四级大纲', en: 'CET-4' }),
+    description: Object.freeze({ zh: '四级完整考纲 + 精修助记', en: 'Full CET-4 syllabus + refined hooks' }),
+  }),
+  Object.freeze({
+    id: 'cet6',
+    file: 'cet6.json.gz',
+    count: 5403,
+    refinedHooks: 1016,
+    label: Object.freeze({ zh: '六级大纲', en: 'CET-6' }),
+    description: Object.freeze({ zh: '六级完整考纲 + 精修助记', en: 'Full CET-6 syllabus + refined hooks' }),
   }),
   Object.freeze({
     id: 'ielts_toefl',
-    file: 'ielts_toefl.json',
-    count: 500,
-    label: Object.freeze({ zh: '雅思 / 托福', en: 'IELTS / TOEFL' }),
-    description: Object.freeze({ zh: '学术讲座与写作 500 学科词', en: '500 lecture & writing words' }),
+    file: 'ielts_toefl.json.gz',
+    count: 9296,
+    refinedHooks: 1622,
+    label: Object.freeze({ zh: '雅思/托福', en: 'IELTS / TOEFL' }),
+    description: Object.freeze({ zh: '雅思与托福完整词表 + 精修助记', en: 'Full IELTS & TOEFL list + refined hooks' }),
   }),
   Object.freeze({
     id: 'daily_work',
-    file: 'daily_work.json',
-    count: 500,
-    label: Object.freeze({ zh: '日常 / 职场进阶', en: 'Daily & Work' }),
-    description: Object.freeze({ zh: '开会、邮件、沟通 500 实用词', en: '500 meeting & daily words' }),
+    file: 'daily_work.json.gz',
+    count: 2000,
+    refinedHooks: 656,
+    label: Object.freeze({ zh: '日常/职场', en: 'Daily & Work' }),
+    description: Object.freeze({ zh: '高频沟通与职场实用词', en: 'High-frequency daily & work vocabulary' }),
   }),
 ])
+
+const PACK_ALIASES = Object.freeze({
+  cet: 'cet4',
+})
 
 const packCache = new Map()
 
 function loadPackWords(meta) {
   if (packCache.has(meta.id)) return packCache.get(meta.id)
-  const raw = readFileSync(new URL(`./packs/${meta.file}`, import.meta.url), 'utf8')
+  const gz = readFileSync(new URL(`./packs/${meta.file}`, import.meta.url))
+  const raw = gunzipSync(gz).toString('utf8')
   const rows = JSON.parse(raw)
   const words = Object.freeze(
     rows
@@ -47,6 +65,7 @@ function loadPackWords(meta) {
       .map((r) =>
         Object.freeze({
           word: r.w.trim(),
+          phonetic: typeof r.p === 'string' ? r.p.trim() : '',
           meaning: typeof r.m === 'string' ? r.m.trim() : '',
           mnemonic: typeof r.h === 'string' ? r.h.trim() : '',
         }),
@@ -57,7 +76,8 @@ function loadPackWords(meta) {
 }
 
 export function getWordPack(packId) {
-  const key = String(packId || '').trim().toLowerCase()
+  const rawKey = String(packId || '').trim().toLowerCase()
+  const key = PACK_ALIASES[rawKey] || rawKey
   const meta = WORD_PACK_META.find((p) => p.id === key)
   if (!meta) return null
   return {
@@ -77,9 +97,7 @@ export function wordPackOptions(locale) {
 export function packBatchOptions(locale) {
   const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
   return [
-    { label: en ? '30 words' : '先领 30 词', value: '30' },
-    { label: en ? '100 words' : '先领 100 词', value: '100' },
-    { label: en ? 'All 500' : '整套 500 词', value: '500' },
+    { label: en ? 'Full book' : '整本导入', value: 'all' },
   ]
 }
 

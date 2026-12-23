@@ -945,12 +945,12 @@ function parseDelimitedRow(line, delimiter) {
 }
 
 /**
- * Parse TSV/CSV/TXT vocab lists (up to 5,000 words).
+ * Parse TSV/CSV/TXT vocab lists (up to 30,000 words).
  * Supports Anki TSV/CSV (reads only first 2 columns, skips col 2+ private hooks),
  * Eudic CSV/TSV (skips leading numeric index column), and MoMo/Bubei/Shanbay/Baicizhan TXT exports.
  */
 export function parseVocabDelimited(rawInput, options = {}) {
-  const maxWords = Math.max(1, Math.min(5000, Number.isInteger(options.maxWords) ? options.maxWords : 5000))
+  const maxWords = Math.max(1, Math.min(30000, Number.isInteger(options.maxWords) ? options.maxWords : 30000))
   const text = Buffer.isBuffer(rawInput) ? rawInput.toString('utf8') : String(rawInput || '')
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
   const words = []
@@ -1052,5 +1052,37 @@ export function exportAnkiTsvToDownload(words, options = {}) {
     ok: false,
     reason: sawExisting ? 'write_failed' : 'storage_not_mounted',
     tsv,
+  }
+}
+
+/** Write a full JSON backup archive straight into the mounted Download folder when available. */
+export function exportJsonBackupToDownload(backupObj, options = {}) {
+  const json = typeof backupObj === 'string' ? backupObj : `${JSON.stringify(backupObj, null, 2)}\n`
+  const targetDirs = Array.isArray(options.targetDirs)
+    ? options.targetDirs
+    : ['/sdcard/Download', '/storage/emulated/0/Download']
+  const dayStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+  const fileName = String(options.fileName || `dsh-go-study-backup-${dayStamp}.json`).replace(/[^A-Za-z0-9._-]/g, '_')
+  let sawExisting = false
+  for (const dir of targetDirs) {
+    try {
+      const st = statSync(dir)
+      if (!st.isDirectory()) continue
+      sawExisting = true
+      const outPath = join(dir, fileName)
+      const tmpPath = `${outPath}.${randomUUID().slice(0, 8)}.tmp`
+      writeFileSync(tmpPath, json, 'utf8')
+      renameSync(tmpPath, outPath)
+      return { ok: true, path: outPath, fileName, bytes: Buffer.byteLength(json, 'utf8'), json }
+    } catch {
+      // Try next mounted Download path.
+    }
+  }
+  return {
+    ok: false,
+    reason: sawExisting ? 'write_failed' : 'storage_not_mounted',
+    fileName,
+    bytes: Buffer.byteLength(json, 'utf8'),
+    json,
   }
 }

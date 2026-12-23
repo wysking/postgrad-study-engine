@@ -34,9 +34,11 @@ export const MAX_SUMMARY_CHARS = 12_000
 export const MAX_MISTAKE_TITLE_CHARS = 80
 export const MAX_MISTAKE_DETAIL_CHARS = 1_500
 export const MAX_WORD_CHARS = 80
+export const MAX_PHONETIC_CHARS = 60
 export const MAX_MEANING_CHARS = 300
 export const MAX_MNEMONIC_CHARS = 600
 export const MAX_CONTEXT_CHARS = 4_000
+export const MAX_REJECTED_MNEMONICS = 5
 export const ROLLOVER_HOUR = 4
 
 const FORBIDDEN_TRANSCRIPT_KEYS = new Set([
@@ -868,6 +870,26 @@ export function createStudyStore(options = {}) {
     return true
   }
 
+  function decrementMistake(id) {
+    ensureLayout()
+    const state = loadMistakeState()
+    const idx = state.items.findIndex((item) => item.id === id)
+    if (idx < 0) return null
+    const target = state.items[idx]
+    const currentCount = Number(target.count) || 1
+    if (currentCount > 1) {
+      target.count = currentCount - 1
+      target.updated_at = nowFn().toISOString()
+      writeJsonAtomic(paths.mistakes, state)
+      notify()
+      return { deleted: false, mistake: target }
+    }
+    state.items.splice(idx, 1)
+    writeJsonAtomic(paths.mistakes, state)
+    notify()
+    return { deleted: true, mistake: target }
+  }
+
   function listMistakes(opts = {}) {
     const state = loadMistakeState()
     const status = opts.status || 'active'
@@ -892,6 +914,7 @@ export function createStudyStore(options = {}) {
     ensureLayout()
     const word = clipText(input.word, MAX_WORD_CHARS)
     if (!word) throw new Error('单词不能为空')
+    const phonetic = clipText(input.phonetic || '', MAX_PHONETIC_CHARS)
     const meaning = clipText(input.meaning || '', MAX_MEANING_CHARS)
     const mnemonic = clipText(input.mnemonic || '', MAX_MNEMONIC_CHARS)
     const source = clipText(input.source || 'manual', 24)
@@ -904,6 +927,7 @@ export function createStudyStore(options = {}) {
     const state = loadVocabState()
     const existing = state.words.find((w) => String(w.word || '').toLowerCase() === key)
     if (existing) {
+      if (phonetic && !existing.phonetic) existing.phonetic = phonetic
       if (meaning) existing.meaning = meaning
       if (mnemonic) existing.mnemonic = mnemonic
       if (flagged !== undefined) existing.flagged = flagged
@@ -919,6 +943,7 @@ export function createStudyStore(options = {}) {
     const entry = {
       id: `w-${randomUUID().slice(0, 8)}`,
       word,
+      ...(phonetic ? { phonetic } : {}),
       meaning,
       mnemonic,
       ...(mnemonic ? { mnemonic_source: source === 'manual' ? 'user' : source === 'pack' ? 'pack' : 'ai' } : {}),
@@ -953,11 +978,16 @@ export function createStudyStore(options = {}) {
       const word = clipText(item?.word, MAX_WORD_CHARS)
       if (!word) continue
       const key = word.toLowerCase()
+      const phonetic = clipText(item?.phonetic || '', MAX_PHONETIC_CHARS)
       const meaning = clipText(item?.meaning || '', MAX_MEANING_CHARS)
       const mnemonic = clipText(item?.mnemonic || '', MAX_MNEMONIC_CHARS)
       const existing = byKey.get(key)
       if (existing) {
         let patched = false
+        if (!existing.phonetic && phonetic) {
+          existing.phonetic = phonetic
+          patched = true
+        }
         if (!existing.meaning && meaning) {
           existing.meaning = meaning
           patched = true
@@ -978,6 +1008,7 @@ export function createStudyStore(options = {}) {
       const entry = {
         id: `w-${randomUUID().slice(0, 8)}`,
         word,
+        ...(phonetic ? { phonetic } : {}),
         meaning,
         mnemonic,
         ...(mnemonic ? { mnemonic_source: cleanPack === 'import' ? 'pack' : 'pack' } : {}),
@@ -1295,14 +1326,47 @@ export function createStudyStore(options = {}) {
       (w) => String(w.id || '').toLowerCase() === targetKey || String(w.word || '').toLowerCase() === targetKey,
     )
     if (!entry) return null
+    const prevHook = clipText(entry.mnemonic || '', MAX_MNEMONIC_CHARS)
+    if (prevHook && prevHook !== cleaned && opts?.recordRejected !== false) {
+      const history = Array.isArray(entry.rejected_mnemonics)
+        ? entry.rejected_mnemonics.map((h) => clipText(h, MAX_MNEMONIC_CHARS)).filter(Boolean)
+        : []
+      const deduped = history.filter((h) => h !== prevHook)
+      deduped.push(prevHook)
+      entry.rejected_mnemonics = deduped.slice(-MAX_REJECTED_MNEMONICS)
+    }
     entry.mnemonic = cleaned
     if (opts && (opts.source === 'user' || opts.source === 'ai' || opts.source === 'pack')) {
       entry.mnemonic_source = opts.source
+    }
+    if (opts?.source === 'ai') {
+      entry.mnemonic_rewrite_count = (Number(entry.mnemonic_rewrite_count) || 0) + 1
     }
     if (opts && typeof opts.styleSample === 'boolean') {
       entry.style_sample = opts.styleSample
     }
     if (clearFlag) entry.flagged = false
+    entry.updated_at = nowFn().toISOString()
+    writeJsonAtomic(paths.vocab, state)
+    notify()
+    return entry
+  }
+
+  function resetWordProgress(wordOrId) {
+    ensureLayout()
+    const targetKey = String(wordOrId || '').trim().toLowerCase()
+    if (!targetKey) return null
+    const state = loadVocabState()
+    const entry = state.words.find(
+      (w) => String(w.id || '').toLowerCase() === targetKey || String(w.word || '').toLowerCase() === targetKey,
+    )
+    if (!entry) return null
+    entry.srs = createInitialSrs()
+    entry.lapses = 0
+    entry.mastery = 0
+    entry.flagged = false
+    entry.last_reviewed_at = null
+    entry.next_review_at = null
     entry.updated_at = nowFn().toISOString()
     writeJsonAtomic(paths.vocab, state)
     notify()
@@ -1539,37 +1603,331 @@ export function createStudyStore(options = {}) {
 
   function exportMarkdownSummary() {
     const stats = getStats()
+    const progress = getVocabProgress()
     const context = getLearnerContext()
-    const mistakes = listMistakes({ status: 'active', limit: 20 })
-    const vocab = listVocab({ limit: 30 })
+    const activeMistakes = listMistakes({ status: 'active' })
+    const resolvedMistakes = listMistakes({ status: 'resolved' })
+    const records = listRecords({ limit: 50 })
+    const vocabState = loadVocabState()
+    const allWords = vocabState.words.slice().sort((a, b) => {
+      if (Boolean(b.flagged) !== Boolean(a.flagged)) return b.flagged ? 1 : -1
+      const lDiff = (Number(b.lapses) || 0) - (Number(a.lapses) || 0)
+      if (lDiff !== 0) return lDiff
+      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+    })
+    const learnedCount = allWords.filter((w) => !isBrandNewWord(w)).length
+    const importantWords = allWords.filter(
+      (w) =>
+        Boolean(w.flagged) ||
+        (Number(w.lapses) || 0) > 0 ||
+        !isBrandNewWord(w) ||
+        w.mnemonic_source === 'user' ||
+        w.mnemonic_source === 'ai' ||
+        Boolean(w.style_sample),
+    )
     const lines = [
       '# 学习搭子档案摘要',
       '',
-      `- 学习记录：${stats.records} 条`,
+      `- 导出时间：${nowFn().toISOString().slice(0, 19).replace('T', ' ')}`,
+      `- 学习记录：${stats.records} 条（待整理 ${stats.pendingReview} 条）`,
       `- 待改错因：${stats.activeMistakes} 条（已改掉 ${stats.resolvedMistakes} 条）`,
-      `- 生词本：${stats.vocabCount} 词（标红旗 ${stats.flaggedWords} 词）`,
+      `- 生词本：${stats.vocabCount} 词（已学 ${learnedCount} 词｜标红旗 ${stats.flaggedWords} 词）`,
+      `- 打卡连胜：${progress.streak} 天｜近 30 天保留率：${progress.retentionPercent !== null ? `${progress.retentionPercent}%` : '暂无'}（${progress.totalReviewed30d} 次复习）`,
     ]
-    if (vocab.anki_summary) {
-      lines.push(`- Anki 明日建议新词上限：${vocab.anki_summary.recommended_new_limit} 个（${vocab.anki_summary.reason}）`)
+    if (vocabState.anki_summary) {
+      lines.push(`- Anki 明日建议新词上限：${vocabState.anki_summary.recommended_new_limit} 个（${vocabState.anki_summary.reason}）`)
     }
     if (context) {
       lines.push('', '## AI 现在记住的你', '', context)
     }
-    if (mistakes.length) {
-      lines.push('', '## 常犯错因')
-      for (const m of mistakes) {
+    if (activeMistakes.length) {
+      lines.push('', `## 待改错因（共 ${activeMistakes.length} 条）`)
+      for (const m of activeMistakes) {
         const sub = m.subject ? `[${m.subject}] ` : ''
         lines.push(`- ${sub}${m.title}（${m.count} 次）${m.detail ? `：${m.detail}` : ''}`)
       }
     }
-    if (vocab.words.length) {
-      lines.push('', '## 重点生词')
-      for (const w of vocab.words) {
-        const flag = w.flagged ? '[红旗] ' : ''
-        lines.push(`- ${flag}${w.word}${w.meaning ? ` — ${w.meaning}` : ''}${w.mnemonic ? `｜助记：${w.mnemonic}` : ''}`)
+    if (resolvedMistakes.length) {
+      lines.push('', `## 已改掉错因（共 ${resolvedMistakes.length} 条）`)
+      for (const m of resolvedMistakes) {
+        const sub = m.subject ? `[${m.subject}] ` : ''
+        lines.push(`- ${sub}${m.title}（原 ${m.count} 次）`)
+      }
+    }
+    if (records.length) {
+      lines.push('', `## 近期学习记录（展示 ${records.length} / 共 ${stats.records} 条）`)
+      for (const r of records) {
+        const dateTag = String(r.occurred_on || r.received_at || '').slice(0, 10)
+        const label = [r.subject_label, r.topic].filter(Boolean).join('·')
+        lines.push(`- [${dateTag}]${label ? `(${label}) ` : ' '}${r.summary}`)
+      }
+    }
+    if (importantWords.length) {
+      lines.push('', `## 重点与已学词本（共 ${importantWords.length} 词）`)
+      for (const w of importantWords) {
+        const tags = []
+        if (w.flagged) tags.push('红旗')
+        if ((Number(w.lapses) || 0) > 0) tags.push(`忘${w.lapses}次`)
+        if (w.style_sample) tags.push('风格样本')
+        const tagPrefix = tags.length ? `[${tags.join('/')}] ` : ''
+        const phoneticPart = w.phonetic ? ` /${w.phonetic}/` : ''
+        lines.push(
+          `- ${tagPrefix}${w.word}${phoneticPart}${w.meaning ? ` — ${w.meaning}` : ''}${w.mnemonic ? `｜助记：${w.mnemonic}` : ''}`,
+        )
       }
     }
     return lines.join('\n')
+  }
+
+  function exportFullBackup() {
+    return {
+      format: 'dsh-go-study-backup',
+      schema_version: SCHEMA_VERSION,
+      exported_at: nowFn().toISOString(),
+      settings: loadSettingsState(),
+      context: getLearnerContext(),
+      cursor: loadCursorState(),
+      records: readJsonlRecords(paths.records),
+      mistakes: loadMistakeState().items,
+      vocab: loadVocabState(),
+      vocab_stats: loadVocabStatsState(),
+    }
+  }
+
+  function importFullBackup(rawPayload) {
+    if (!isPlainObject(rawPayload)) throw new Error('备份文件内容无效')
+    rejectTranscriptFields(rawPayload)
+    ensureLayout()
+    const nowIso = nowFn().toISOString()
+
+    // 1. Records: dedupe by record_id and request_hash, preserve existing order.
+    const existingRecords = readJsonlRecords(paths.records)
+    const recIds = new Set(existingRecords.map((r) => r.record_id).filter(Boolean))
+    const recHashes = new Set(existingRecords.map((r) => r.request_hash).filter(Boolean))
+    const mergedRecords = existingRecords.slice()
+    let restoredRecords = 0
+    if (Array.isArray(rawPayload.records)) {
+      for (const row of rawPayload.records) {
+        if (!isPlainObject(row) || typeof row.summary !== 'string' || !row.summary.trim()) continue
+        const id = clipText(row.record_id || '', 96) || `dsh-${randomUUID().replace(/-/g, '')}`
+        const hash = clipText(row.request_hash || '', 128) || sha256Hex(canonicalJson({ summary: row.summary.trim() }))
+        if (recIds.has(id) || recHashes.has(hash)) continue
+        mergedRecords.push({
+          ...row,
+          schema_version: SCHEMA_VERSION,
+          record_id: id,
+          request_hash: hash,
+          summary: clipText(row.summary, MAX_SUMMARY_CHARS),
+        })
+        recIds.add(id)
+        recHashes.add(hash)
+        restoredRecords += 1
+      }
+      if (restoredRecords > 0) {
+        const content = mergedRecords.length > 0 ? `${mergedRecords.map((r) => JSON.stringify(r)).join('\n')}\n` : ''
+        writeFileAtomic(paths.records, content)
+      }
+    }
+
+    // 2. Mistakes: merge by id or normalized title, keep max count and newer updated_at.
+    const mistakeState = loadMistakeState()
+    const mistakeById = new Map(mistakeState.items.map((m) => [m.id, m]))
+    const mistakeByKey = new Map(mistakeState.items.map((m) => [normalizeMatchKey(m.title), m]))
+    let restoredMistakes = 0
+    if (Array.isArray(rawPayload.mistakes)) {
+      for (const item of rawPayload.mistakes) {
+        if (!isPlainObject(item) || typeof item.title !== 'string' || !item.title.trim()) continue
+        const title = clipText(item.title, MAX_MISTAKE_TITLE_CHARS)
+        const key = normalizeMatchKey(title)
+        const existing = (item.id && mistakeById.get(item.id)) || mistakeByKey.get(key)
+        if (existing) {
+          existing.count = Math.max(Number(existing.count) || 1, Number(item.count) || 1)
+          const incomingUpdated = String(item.updated_at || '')
+          const existingUpdated = String(existing.updated_at || '')
+          if (incomingUpdated > existingUpdated) {
+            existing.updated_at = incomingUpdated
+            if (item.detail) existing.detail = clipText(item.detail, MAX_MISTAKE_DETAIL_CHARS)
+            if (item.subject) existing.subject = clipText(item.subject, 40)
+            if (item.status === 'resolved' || item.status === 'active') existing.status = item.status
+          }
+        } else {
+          const entry = {
+            id: clipText(item.id || '', 40) || `err-${randomUUID().slice(0, 8)}`,
+            title,
+            detail: clipText(item.detail || '', MAX_MISTAKE_DETAIL_CHARS),
+            subject: clipText(item.subject || '', 40),
+            count: Math.max(1, Math.floor(Number(item.count) || 1)),
+            status: item.status === 'resolved' ? 'resolved' : 'active',
+            created_at: String(item.created_at || nowIso),
+            updated_at: String(item.updated_at || nowIso),
+          }
+          mistakeState.items.push(entry)
+          mistakeById.set(entry.id, entry)
+          mistakeByKey.set(key, entry)
+          restoredMistakes += 1
+        }
+      }
+      writeJsonAtomic(paths.mistakes, mistakeState)
+    }
+
+    // 3. Vocab: merge by lowercase word, keep deeper/newer progress and backfill missing fields.
+    const vocabState = loadVocabState()
+    const wordByKey = new Map(vocabState.words.map((w) => [String(w.word || '').toLowerCase(), w]))
+    const incomingVocab = isPlainObject(rawPayload.vocab) ? rawPayload.vocab : null
+    let restoredWords = 0
+    if (incomingVocab && Array.isArray(incomingVocab.words)) {
+      for (const item of incomingVocab.words) {
+        if (!isPlainObject(item) || typeof item.word !== 'string' || !item.word.trim()) continue
+        const word = clipText(item.word, MAX_WORD_CHARS)
+        const key = word.toLowerCase()
+        const existing = wordByKey.get(key)
+        if (existing) {
+          if (!existing.phonetic && item.phonetic) existing.phonetic = clipText(item.phonetic, MAX_PHONETIC_CHARS)
+          if (!existing.meaning && item.meaning) existing.meaning = clipText(item.meaning, MAX_MEANING_CHARS)
+          if (!existing.mnemonic && item.mnemonic) {
+            existing.mnemonic = clipText(item.mnemonic, MAX_MNEMONIC_CHARS)
+            if (item.mnemonic_source) existing.mnemonic_source = item.mnemonic_source
+          }
+          const incomingReps = Number(item.srs?.reps ?? item.mastery) || 0
+          const existingReps = Number(existing.srs?.reps ?? existing.mastery) || 0
+          const incomingNewer = String(item.updated_at || '') > String(existing.updated_at || '')
+          if (incomingReps > existingReps || (incomingReps === existingReps && incomingNewer)) {
+            if (isPlainObject(item.srs)) existing.srs = cloneJson(item.srs)
+            existing.mastery = Math.max(existingReps, incomingReps)
+            existing.lapses = Math.max(Number(existing.lapses) || 0, Number(item.lapses) || 0)
+            existing.last_reviewed_at = item.last_reviewed_at ?? existing.last_reviewed_at
+            existing.next_review_at = item.next_review_at ?? existing.next_review_at
+            existing.updated_at = item.updated_at || nowIso
+          }
+          if (item.flagged) existing.flagged = true
+          if (item.style_sample) existing.style_sample = true
+          if (Array.isArray(item.rejected_mnemonics) && item.rejected_mnemonics.length) {
+            const mergedRejected = new Set([
+              ...(Array.isArray(existing.rejected_mnemonics) ? existing.rejected_mnemonics : []),
+              ...item.rejected_mnemonics.map((h) => clipText(h, MAX_MNEMONIC_CHARS)).filter(Boolean),
+            ])
+            existing.rejected_mnemonics = Array.from(mergedRejected).slice(-MAX_REJECTED_MNEMONICS)
+          }
+          existing.mnemonic_rewrite_count = Math.max(
+            Number(existing.mnemonic_rewrite_count) || 0,
+            Number(item.mnemonic_rewrite_count) || 0,
+          )
+        } else {
+          const entry = {
+            ...cloneJson(item),
+            id: clipText(item.id || '', 40) || `w-${randomUUID().slice(0, 8)}`,
+            word,
+            ...(item.phonetic ? { phonetic: clipText(item.phonetic, MAX_PHONETIC_CHARS) } : {}),
+            meaning: clipText(item.meaning || '', MAX_MEANING_CHARS),
+            mnemonic: clipText(item.mnemonic || '', MAX_MNEMONIC_CHARS),
+            flagged: Boolean(item.flagged),
+            lapses: Math.max(0, Math.floor(Number(item.lapses) || 0)),
+            mastery: Math.max(0, Math.floor(Number(item.mastery) || 0)),
+            updated_at: item.updated_at || nowIso,
+          }
+          vocabState.words.push(entry)
+          wordByKey.set(key, entry)
+          restoredWords += 1
+        }
+      }
+      if (!vocabState.anki_summary && isPlainObject(incomingVocab.anki_summary)) {
+        vocabState.anki_summary = cloneJson(incomingVocab.anki_summary)
+      }
+      if (!vocabState.anki_source && isPlainObject(incomingVocab.anki_source)) {
+        vocabState.anki_source = cloneJson(incomingVocab.anki_source)
+      }
+      writeJsonAtomic(paths.vocab, vocabState)
+    }
+
+    // 4. Vocab stats: merge daily buckets taking the larger value per counter.
+    if (isPlainObject(rawPayload.vocab_stats) && isPlainObject(rawPayload.vocab_stats.days)) {
+      const statsState = loadVocabStatsState()
+      const numericKeys = [
+        'reviewed',
+        'new_learned',
+        'again_count',
+        'hard_count',
+        'good_count',
+        'easy_count',
+        'first_rev_count',
+        'first_rev_again',
+        'first_rev_hard',
+        'new_early_count',
+        'rev_time_ms',
+        'rev_timed_cards',
+        'new_time_ms',
+        'new_timed_cards',
+      ]
+      for (const [dayKey, incomingDay] of Object.entries(rawPayload.vocab_stats.days)) {
+        if (!DATE_RE.test(dayKey) || !isPlainObject(incomingDay)) continue
+        const cur = normalizeDayBucket(statsState.days[dayKey])
+        const inc = normalizeDayBucket(incomingDay)
+        for (const k of numericKeys) {
+          cur[k] = Math.max(cur[k], inc[k])
+        }
+        cur.seen_rev_ids = Array.from(new Set([...cur.seen_rev_ids, ...inc.seen_rev_ids])).slice(-1000)
+        statsState.days[dayKey] = cur
+      }
+      pruneAndSaveVocabStats(statsState, studyDayKey(nowFn()))
+    }
+
+    // 5. Context: restore if backup is non-empty and local is empty or shorter.
+    let restoredContext = false
+    const incomingContext = typeof rawPayload.context === 'string' ? clipText(rawPayload.context, MAX_CONTEXT_CHARS) : ''
+    const localContext = getLearnerContext()
+    if (incomingContext && (!localContext || incomingContext.length > localContext.length)) {
+      writeFileAtomic(paths.context, `${incomingContext}\n`)
+      restoredContext = true
+    }
+
+    // 6. Cursor: union processed record ids.
+    if (isPlainObject(rawPayload.cursor)) {
+      const cursor = loadCursorState()
+      const mergedIds = Array.from(
+        new Set([
+          ...cursor.processed_record_ids,
+          ...(Array.isArray(rawPayload.cursor.processed_record_ids) ? rawPayload.cursor.processed_record_ids : []),
+        ]),
+      ).slice(-2000)
+      const mergedSessions = {
+        ...(isPlainObject(rawPayload.cursor.archived_sessions) ? rawPayload.cursor.archived_sessions : {}),
+        ...cursor.archived_sessions,
+      }
+      writeJsonAtomic(paths.cursor, {
+        schema_version: SCHEMA_VERSION,
+        processed_record_ids: mergedIds,
+        last_review_day: cursor.last_review_day || rawPayload.cursor.last_review_day || null,
+        last_review_at: cursor.last_review_at || rawPayload.cursor.last_review_at || null,
+        archived_sessions: mergedSessions,
+      })
+    }
+
+    // 7. Settings: restore safe numeric/boolean preferences.
+    if (isPlainObject(rawPayload.settings)) {
+      const inc = rawPayload.settings
+      updateSettings({
+        ...(typeof inc.auto_archive === 'boolean' ? { auto_archive: inc.auto_archive } : {}),
+        ...(typeof inc.auto_consolidate === 'boolean' ? { auto_consolidate: inc.auto_consolidate } : {}),
+        ...(typeof inc.default_study_mode === 'boolean' ? { default_study_mode: inc.default_study_mode } : {}),
+        ...(typeof inc.anki_custom_path === 'string' ? { anki_custom_path: inc.anki_custom_path } : {}),
+        ...(inc.daily_new_limit !== undefined ? { daily_new_limit: inc.daily_new_limit } : {}),
+        ...(inc.fsrs_retention !== undefined ? { fsrs_retention: inc.fsrs_retention } : {}),
+        ...(typeof inc.adaptive_pacing === 'boolean' ? { adaptive_pacing: inc.adaptive_pacing } : {}),
+        ...(inc.daily_budget_minutes !== undefined ? { daily_budget_minutes: inc.daily_budget_minutes } : {}),
+      })
+    } else {
+      notify()
+    }
+
+    return {
+      records: restoredRecords,
+      mistakes: restoredMistakes,
+      words: restoredWords,
+      restoredContext,
+      totalRecords: mergedRecords.length,
+      totalMistakes: mistakeState.items.length,
+      totalWords: vocabState.words.length,
+    }
   }
 
   return {
@@ -1581,6 +1939,7 @@ export function createStudyStore(options = {}) {
     deleteRecord,
     addOrBumpMistake,
     resolveMistake,
+    decrementMistake,
     deleteMistake,
     listMistakes,
     upsertWord,
@@ -1594,6 +1953,7 @@ export function createStudyStore(options = {}) {
     queryVocab,
     flagWord,
     updateMnemonic,
+    resetWordProgress,
     toggleStyleSample,
     getStyleSamples,
     deleteWord,
@@ -1616,5 +1976,7 @@ export function createStudyStore(options = {}) {
     saveDailyReview,
     getStats,
     exportMarkdownSummary,
+    exportFullBackup,
+    importFullBackup,
   }
 }

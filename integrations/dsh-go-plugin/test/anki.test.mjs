@@ -13,6 +13,7 @@ import {
   discoverAnkiFile,
   exportAnkiTsvToDownload,
   exportAnkiUpdateTsv,
+  exportJsonBackupToDownload,
   extractSqliteFromArchive,
   extractWordAndDef,
   parseVocabDelimited,
@@ -317,7 +318,7 @@ test('discoverAnkiFile respects priority order and readAnkiFileSnapshot parses t
   }
 })
 
-test('parseVocabDelimited supports 5,000-word cap and MoMo/Bubei/Eudic/Shanbay/Baicizhan formats', () => {
+test('parseVocabDelimited supports 30,000-word cap and MoMo/Bubei/Eudic/Shanbay/Baicizhan formats', () => {
   const mixedText = [
     '#separator:tab',
     '序号,单词,释义',
@@ -338,11 +339,13 @@ test('parseVocabDelimited supports 5,000-word cap and MoMo/Bubei/Eudic/Shanbay/B
   assert.equal(parsedMixed[2].meaning, 'adj. 短暂的')
   assert.equal(JSON.stringify(parsedMixed).includes('IGNORED_SECRET_COL'), false)
 
-  // Verify >200 works and hard cap stops at 5,000
+  // Verify >200 works and hard cap stops at 30,000
   const lines600 = Array.from({ length: 600 }, (_, i) => `word${i}\t释义${i}`).join('\n')
   assert.equal(parseVocabDelimited(lines600).length, 600)
   const lines5200 = Array.from({ length: 5200 }, (_, i) => `big${i}\t释义${i}`).join('\n')
-  assert.equal(parseVocabDelimited(lines5200).length, 5000)
+  assert.equal(parseVocabDelimited(lines5200).length, 5200)
+  const lines30100 = Array.from({ length: 30100 }, (_, i) => `huge${i}\t释义${i}`).join('\n')
+  assert.equal(parseVocabDelimited(lines30100).length, 30000)
 })
 
 test('exportAnkiTsvToDownload writes atomically to target dir and falls back when unmounted', () => {
@@ -364,6 +367,22 @@ test('exportAnkiTsvToDownload writes atomically to target dir and falls back whe
     assert.equal(fallbackOut.ok, false)
     assert.equal(fallbackOut.reason, 'storage_not_mounted')
     assert.match(fallbackOut.tsv, /^#separator:tab/m)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('exportJsonBackupToDownload writes atomically and falls back when unmounted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-bak-dl-'))
+  try {
+    const ok = exportJsonBackupToDownload({ format: 'dsh-go-study-backup', ok: true }, { targetDirs: [dir], fileName: 'test-bak.json' })
+    assert.equal(ok.ok, true)
+    assert.equal(JSON.parse(readFileSync(ok.path, 'utf8')).ok, true)
+
+    const fallback = exportJsonBackupToDownload({ format: 'dsh-go-study-backup' }, { targetDirs: [join(dir, 'nonexistent')] })
+    assert.equal(fallback.ok, false)
+    assert.equal(fallback.reason, 'storage_not_mounted')
+    assert.ok(fallback.json.includes('dsh-go-study-backup'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

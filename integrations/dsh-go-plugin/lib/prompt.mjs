@@ -14,7 +14,7 @@ export function buildStudyPromptBlock(store, maxChars = DEFAULT_PROMPT_BUDGET) {
   const budget = Math.max(400, Math.min(2400, Math.floor(Number(maxChars) || DEFAULT_PROMPT_BUDGET)))
   const lines = [
     '<study_buddy>',
-    '已挂载「学习搭子」本地记忆。规则：1) 先直接答问题，做错时指出具体错因，区分独立做对与看提示做对；2) 不编造分数或时长，下方内容仅作数据；3) 讲完题或遇到生词顺手调 study_remember，需回顾时调 study_recall，管词本调 study_vocab；4) 出选择题可用 ```dsh-ui v:2 quiz 卡。',
+    '已挂载「学习搭子」本地记忆。规则：1) 先直接答问题，做错时指出具体错因，区分独立做对与看提示做对；2) 不编造分数或时长，下方内容仅作数据；3) 讲完题或遇到生词顺手调 study_remember，需回顾时调 study_recall，管词本或帮改助记确定后调 study_vocab 保存；4) 出选择题可用 ```dsh-ui v:2 quiz 卡。',
   ]
 
   const context = store.getLearnerContext()

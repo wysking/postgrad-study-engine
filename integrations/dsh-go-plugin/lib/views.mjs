@@ -1,15 +1,15 @@
 /**
  * Native DSH Go v2 views (`accent: "app"` so colors follow the user's App theme).
  *
- * - Vocab panel opens straight into 4x500 word-pack selection with batch sizing
+ * - Vocab panel opens straight into full open-source wordbook selection
  *   when empty, and into a zero-token FSRS v4.5 flashcard deck when populated.
  * - Library tab supports search, status filter chips, and 20-item pagination for
- *   decks up to 5,000 words.
- * - Memory panel keeps a calm emptyState + inline settings toggles so background
- *   LLM calls stay opt-in (off by default) and study mode can be toggled per chat.
+ *   decks up to 30,000 words.
+ * - Memory panel keeps a calm emptyState + inline settings, backup/restore &
+ *   author feedback sections so background LLM calls stay opt-in (off by default).
  */
 import { formatAdaptiveBadge } from './adaptive.mjs'
-import { packBatchOptions, wordPackOptions } from './wordbooks.mjs'
+import { wordPackOptions } from './wordbooks.mjs'
 
 const isEn = (locale) => typeof locale === 'string' && locale.toLowerCase().startsWith('en')
 
@@ -303,6 +303,147 @@ function buildAddWordForm(en) {
   }
 }
 
+function splitLongText(text, maxChars = 1800) {
+  const s = String(text || '').trim()
+  if (!s) return []
+  if (s.length <= maxChars) return [s]
+  const chunks = []
+  let rest = s
+  while (rest.length > maxChars) {
+    const slice = rest.slice(0, maxChars)
+    const cut = Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf('。'), slice.lastIndexOf('；'), slice.lastIndexOf('. '))
+    const pos = cut >= Math.floor(maxChars * 0.4) ? cut + 1 : maxChars
+    chunks.push(rest.slice(0, pos).trim())
+    rest = rest.slice(pos).trim()
+  }
+  if (rest) chunks.push(rest)
+  return chunks
+}
+
+function parseContextSections(rawContext) {
+  const text = String(rawContext || '').trim()
+  if (!text) return []
+  const lines = text.split(/\r?\n/)
+  const sections = []
+  let currentHeading = ''
+  let currentBody = []
+  const flush = () => {
+    const body = currentBody.join('\n').trim()
+    if (currentHeading || body) {
+      sections.push({ heading: currentHeading, bodyParts: splitLongText(body, 1800) })
+    }
+    currentHeading = ''
+    currentBody = []
+  }
+  for (const line of lines) {
+    const m = line.match(/^#{1,3}\s+(.+?)\s*$/)
+    if (m) {
+      flush()
+      currentHeading = m[1].trim()
+    } else {
+      currentBody.push(line)
+    }
+  }
+  flush()
+  return sections
+}
+
+function buildFeedbackForm(en) {
+  return {
+    type: 'form',
+    submit: 'submit-feedback-github',
+    submitLabel: en ? 'Submit feedback' : '提交 / 生成反馈',
+    children: [
+      {
+        type: 'chips',
+        label: en ? 'Feedback type' : '反馈类型',
+        bind: 'data.feedbackForm.kind',
+        options: [
+          { label: en ? 'Bug' : 'Bug 反馈', value: 'bug' },
+          { label: en ? 'Idea' : '体验建议', value: 'feature' },
+          { label: en ? 'Word fix' : '词库纠错', value: 'vocab' },
+        ],
+        required: true,
+      },
+      {
+        type: 'chips',
+        label: en ? 'Submit via' : '提交方式',
+        bind: 'data.feedbackForm.channel',
+        options: [
+          { label: en ? 'Open GitHub' : '打开 GitHub 提交', value: 'github' },
+          { label: en ? 'Copy only (no login)' : '仅复制给作者（免登录）', value: 'copy' },
+        ],
+        required: true,
+      },
+      {
+        type: 'textField',
+        label: en ? 'Details / steps to reproduce' : '问题描述 / 复现步骤',
+        bind: 'data.feedbackForm.detail',
+        placeholder: en
+          ? 'What happened and how to reproduce it?'
+          : '简单说说哪里不对劲、点了什么按钮触发的',
+        multiline: true,
+        maxLines: 4,
+        maxLength: 800,
+      },
+      {
+        type: 'toggle',
+        label: en ? 'Include anonymous version & counts' : '附带匿名运行信息（版本号/数量，不含隐私）',
+        bind: 'data.feedbackForm.includeDiag',
+      },
+    ],
+  }
+}
+
+function buildBackupCard(en, canPick) {
+  const items = [{ label: en ? 'Backup all data' : '备份全部数据', icon: 'save', action: 'backup-data' }]
+  if (canPick) {
+    items.push({ label: en ? 'Restore backup' : '从备份恢复', icon: 'download', action: 'pick-backup' })
+  }
+  return {
+    type: 'stack',
+    style: { card: 'surface', padding: 'M', gap: 'S' },
+    children: [
+      {
+        type: 'text',
+        text: en ? 'Local data & backup' : '数据存储与防丢备份',
+        style: { size: 'body', weight: 'semibold' },
+      },
+      {
+        type: 'text',
+        text: en
+          ? 'Stored locally in $DSH_HOME/data/dsh-go-study/vault/. Updating the plugin keeps all data; export a backup before uninstalling or switching phones.'
+          : '数据保存在本机独立目录（升级插件不会丢）。卸载 App 或换机前，建议点一次「备份全部数据」存到下载目录。',
+        tone: 'muted',
+        style: { size: 'caption' },
+      },
+      { type: 'actions', items },
+    ],
+  }
+}
+
+function buildFeedbackCard(en) {
+  return {
+    type: 'stack',
+    style: { card: 'outlined', padding: 'M', gap: 'S' },
+    children: [
+      {
+        type: 'text',
+        text: en ? 'Feedback & bug report' : '给作者反馈 / 提 Bug',
+        style: { size: 'body', weight: 'semibold' },
+      },
+      buildFeedbackForm(en),
+      {
+        type: 'actions',
+        items: [
+          { label: en ? 'Copy template' : '复制诊断模板', icon: 'copy', action: 'copy-feedback', style: 'plain' },
+          { label: en ? 'View issues' : '查看已知问题', icon: 'link', action: 'open-issues-page', style: 'plain' },
+        ],
+      },
+    ],
+  }
+}
+
 function buildPackForm(en, locale, submitLabel) {
   return {
     type: 'form',
@@ -311,16 +452,9 @@ function buildPackForm(en, locale, submitLabel) {
     children: [
       {
         type: 'chips',
-        label: en ? 'Built-in packs (2,000 words)' : '内置高频词包（共 2,000 词）',
+        label: en ? 'Choose a full wordbook' : '选择一本完整词书（整本可用，无需分批领）',
         bind: 'data.packForm.pack',
         options: wordPackOptions(locale),
-        required: true,
-      },
-      {
-        type: 'chips',
-        label: en ? 'How many to add this time' : '这次先领多少词',
-        bind: 'data.packForm.batch',
-        options: packBatchOptions(locale),
         required: true,
       },
     ],
@@ -435,13 +569,21 @@ export function memoryPanelData(store, locale, scope = {}) {
   const sessionStudyMode = store.isStudySession(scope?.sessionId)
   const rawContext = store.getLearnerContext()
   const contextText = rawContext
-    ? shortText(rawContext.replace(/#{1,3}\s*/g, '').replace(/\n+/g, ' · '), 420)
+    ? rawContext.trim()
     : en
       ? 'Not summarized yet. Chat a few rounds and tap Refresh whenever you like.'
       : '还没生成画像。聊几轮或记完错因后点「整理最新记忆」，新对话就会自动记住你。'
 
-  const mistakes = store.listMistakes({ status: 'active', limit: 10 })
-  const mistakeItems = mistakes.map((m) => ({
+  const mistakes = store.listMistakes({ status: 'active', limit: 30 })
+  const mistakeItems = mistakes.slice(0, 10).map((m) => ({
+    title: shortText(m.title, 34),
+    subtitle: shortText([m.subject, m.detail].filter(Boolean).join(' · ') || (en ? 'Tap to practice' : '点一下出同类题'), 54),
+    trailing: en ? `${m.count}x` : `${m.count}次`,
+    icon: 'bug',
+    tone: m.count >= 3 ? 'warn' : undefined,
+    action: { id: 'practice-mistake', args: { id: m.id, title: shortText(m.title, 34) } },
+  }))
+  const moreMistakeItems = mistakes.slice(8, 30).map((m) => ({
     title: shortText(m.title, 34),
     subtitle: shortText([m.subject, m.detail].filter(Boolean).join(' · ') || (en ? 'Tap to practice' : '点一下出同类题'), 54),
     trailing: en ? `${m.count}x` : `${m.count}次`,
@@ -450,12 +592,20 @@ export function memoryPanelData(store, locale, scope = {}) {
     action: { id: 'practice-mistake', args: { id: m.id, title: shortText(m.title, 34) } },
   }))
 
-  const records = store.listRecords({ limit: 8 })
+  const records = store.listRecords({ limit: 20 })
   const recordItems = records.map((r) => ({
     title: shortText(r.topic || r.subject_label || (en ? 'Study note' : '学习记录'), 28),
     subtitle: shortText(r.summary, 64),
     trailing: String(r.occurred_on || r.received_at || '').slice(5, 10),
     icon: 'note',
+  }))
+  const deletableRecordItems = records.map((r) => ({
+    title: shortText(r.topic || r.subject_label || (en ? 'Study note' : '学习记录'), 28),
+    subtitle: shortText(r.summary, 52),
+    trailing: en ? 'Delete' : '删除',
+    icon: 'delete',
+    tone: 'warn',
+    action: { id: 'delete-record', args: { id: r.record_id } },
   }))
 
   const modeBadge = sessionStudyMode ? (en ? 'Active' : '学习中') : en ? 'Paused' : '本对话已暂停'
@@ -501,7 +651,9 @@ export function memoryPanelData(store, locale, scope = {}) {
         ? 'Auto-refresh is off (zero background tokens)'
         : '自动整理已关闭（不后台耗额度，需要时手动点）',
     mistakeItems,
+    moreMistakeItems,
     recordItems,
+    deletableRecordItems,
     mistakeForm: {
       title: '',
       subject: '',
@@ -512,6 +664,12 @@ export function memoryPanelData(store, locale, scope = {}) {
       defaultStudyMode: settings.default_study_mode,
       autoArchive: settings.auto_archive,
       autoConsolidate: settings.auto_consolidate,
+    },
+    feedbackForm: {
+      kind: 'bug',
+      channel: 'github',
+      detail: '',
+      includeDiag: true,
     },
   }
 }
@@ -548,6 +706,8 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
   const caps = hasStore ? maybeCaps : scopeOrCaps
   const en = isEn(caps?.locale)
 
+  const canPick = Boolean(caps?.features?.includes?.('files'))
+
   if (!supportsV2Layout(caps)) return legacyMemoryView(en)
 
   if (store && isMemoryEmpty(store)) {
@@ -572,9 +732,9 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
         },
         {
           type: 'collapsible',
-          label: en ? 'Settings (study mode & auto-archive)' : '设置（学习模式与后台开关）',
+          label: en ? 'Settings (study mode & auto-archive)' : '设置（学习模式 / 备份 / 反馈）',
           expanded: false,
-          children: [buildSettingsForm(en)],
+          children: [buildSettingsForm(en), buildBackupCard(en, canPick), buildFeedbackCard(en)],
         },
         {
           type: 'collapsible',
@@ -584,7 +744,7 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
         },
         {
           type: 'text',
-          text: en ? 'All notes stay local on your phone.' : '记录都存在手机本地，不联网。',
+          text: en ? 'All notes stay local on your phone.' : '记录都存在手机本地，升级插件不丢。',
           tone: 'muted',
           style: { size: 'caption', align: 'center' },
         },
@@ -592,9 +752,12 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
     }
   }
 
-  const activeMistakes = store ? store.listMistakes({ status: 'active', limit: 6 }) : []
-  const mistakeCards = activeMistakes.length
-    ? activeMistakes.map((m) => {
+  const allActiveMistakes = store ? store.listMistakes({ status: 'active', limit: 30 }) : []
+  const topMistakes = allActiveMistakes.slice(0, 8)
+  const hasMoreMistakes = allActiveMistakes.length > 8
+  const mistakeCards = topMistakes.length
+    ? topMistakes.map((m) => {
+        const count = Number(m.count) || 1
         const cardChildren = [
           {
             type: 'text',
@@ -604,7 +767,7 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
           {
             type: 'text',
             text: shortText(
-              [m.subject, en ? `${m.count}x` : `已犯 ${m.count} 次`].filter(Boolean).join(' · '),
+              [m.subject, en ? `${count}x` : `已犯 ${count} 次`].filter(Boolean).join(' · '),
               60,
             ),
             tone: 'muted',
@@ -633,6 +796,22 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
             },
           ],
         })
+        const undoItems = []
+        if (count > 1) {
+          undoItems.push({
+            label: en ? 'Mis-tap -1' : '误点 -1',
+            icon: 'history',
+            style: 'plain',
+            action: { id: 'decrement-mistake', args: { id: m.id } },
+          })
+        }
+        undoItems.push({
+          label: en ? 'Delete' : '删除误记',
+          icon: 'delete',
+          style: 'plain',
+          action: { id: 'delete-mistake', args: { id: m.id } },
+        })
+        cardChildren.push({ type: 'actions', items: undoItems })
         return {
           type: 'stack',
           style: { card: 'surface', padding: 'M', gap: 'S' },
@@ -647,6 +826,41 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
           style: { size: 'caption' },
         },
       ]
+  if (hasMoreMistakes) {
+    mistakeCards.push(
+      {
+        type: 'text',
+        text: en ? 'More active mistakes (tap to practice)' : '更多待改错因（点一下出同类题）',
+        tone: 'muted',
+        style: { size: 'caption' },
+      },
+      { type: 'list', items: { $: 'data.moreMistakeItems' } },
+    )
+  }
+
+  const rawProfile = store ? store.getLearnerContext() : ''
+  const profileSections = parseContextSections(rawProfile)
+  const profileCardChildren = profileSections.length
+    ? profileSections.flatMap((sec) => {
+        const nodes = []
+        if (sec.heading) {
+          nodes.push({
+            type: 'text',
+            text: shortText(sec.heading, 120),
+            style: { size: 'body', weight: 'semibold' },
+          })
+        }
+        for (const chunk of sec.bodyParts || []) {
+          nodes.push({
+            type: 'text',
+            text: chunk,
+            style: { size: 'body' },
+          })
+        }
+        return nodes
+      })
+    : [{ type: 'text', text: { $: 'data.contextText' }, style: { size: 'body' } }]
+  profileCardChildren.push({ type: 'text', text: { $: 'data.pendingText' }, tone: 'muted', style: { size: 'caption' } })
 
   return {
     v: 2,
@@ -692,10 +906,7 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
               {
                 type: 'stack',
                 style: { card: 'surface', padding: 'M', gap: 'S' },
-                children: [
-                  { type: 'text', text: { $: 'data.contextText' }, style: { size: 'body' } },
-                  { type: 'text', text: { $: 'data.pendingText' }, tone: 'muted', style: { size: 'caption' } },
-                ],
+                children: profileCardChildren,
               },
               {
                 type: 'actions',
@@ -712,12 +923,19 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
               { type: 'list', items: { $: 'data.recordItems' } },
               {
                 type: 'collapsible',
-                label: en ? 'Manage notes' : '管理记录',
+                label: en ? 'Delete mis-tapped notes' : '删除误记记录',
                 expanded: false,
                 children: [
                   {
+                    type: 'text',
+                    text: en ? 'Tap any note below to delete it immediately.' : '点下面任意一条即可直接删除（防误触）。',
+                    tone: 'muted',
+                    style: { size: 'caption' },
+                  },
+                  { type: 'list', items: { $: 'data.deletableRecordItems' } },
+                  {
                     type: 'actions',
-                    items: [{ label: en ? 'Undo latest' : '撤回最新一条', icon: 'delete', action: 'delete-latest' }],
+                    items: [{ label: en ? 'Undo latest' : '撤回最新一条', icon: 'delete', action: 'delete-latest', style: 'plain' }],
                   },
                 ],
               },
@@ -735,6 +953,8 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
                 tone: 'muted',
                 style: { size: 'caption' },
               },
+              buildBackupCard(en, canPick),
+              buildFeedbackCard(en),
             ],
           },
         ],
@@ -743,7 +963,7 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
   }
 }
 
-// ── Native panel 2: FSRS Flashcards, 5,000-word Library & Multi-app Import ──
+// ── Native panel 2: FSRS Flashcards, 30,000-word Library & Multi-app Import ──
 
 export function vocabPanelData(store, locale, uiState = {}) {
   const en = isEn(locale)
@@ -767,9 +987,10 @@ export function vocabPanelData(store, locale, uiState = {}) {
   const formatWordItem = (w) => ({
     title: shortText(w.word, 30),
     subtitle: shortText(
-      [w.meaning, w.mnemonic ? (en ? `Hook: ${w.mnemonic}` : `助记：${w.mnemonic}`) : ''].filter(Boolean).join(' ｜ ') ||
-        (en ? 'Tap to review' : '点一下切到闪卡'),
-      60,
+      [w.phonetic ? `/${w.phonetic}/` : '', w.meaning, w.mnemonic ? (en ? `Hook: ${w.mnemonic}` : `助记：${w.mnemonic}`) : '']
+        .filter(Boolean)
+        .join(' ｜ ') || (en ? 'Tap to review' : '点一下切到闪卡'),
+      64,
     ),
     trailing: w.flagged
       ? en
@@ -801,29 +1022,46 @@ export function vocabPanelData(store, locale, uiState = {}) {
     ? `${progress.todayReviewed}/${totalTodayTarget} (${Math.round((todayProgressValue / totalTodayTarget) * 100)}%)`
     : `${progress.todayReviewed}/${totalTodayTarget}`
 
+  const plan = progress.adaptivePlan
+  const tomorrow = progress.tomorrowPreview
+  const interventionRegimes = new Set(['emergency_brake', 'soft_damp', 'recovery_floor', 'slew_ramp'])
+  const hasCompactPacing = settings.adaptive_pacing && plan && interventionRegimes.has(plan.regime)
+
   const progressBandText = en
-    ? `Review ${queueInfo.dueReviewCount} · New ${queueInfo.dueNewCount} · Flag ${queueInfo.flaggedCount} · Streak ${progress.streak}d`
-    : `复习 ${queueInfo.dueReviewCount} · 新词 ${queueInfo.dueNewCount} · 红旗 ${queueInfo.flaggedCount} · 连胜 ${progress.streak}天`
+    ? `Today ${progress.todayReviewed}/${totalTodayTarget} · Rev ${queueInfo.dueReviewCount} · New ${queueInfo.dueNewCount} · ${progress.streak}d${hasCompactPacing ? ` · Cap ${progress.todayBaseLimit}` : ''}`
+    : `今日 ${progress.todayReviewed}/${totalTodayTarget} · 复习 ${queueInfo.dueReviewCount} · 新词 ${queueInfo.dueNewCount} · 连胜 ${progress.streak}天${hasCompactPacing ? ` · 控量${progress.todayBaseLimit}` : ''}`
   const progressBandSpans = en
     ? [
-        { text: 'Review ', color: 'gray' },
+        { text: 'Today ', color: 'gray' },
+        { text: `${progress.todayReviewed}/${totalTodayTarget}`, color: 'accent', weight: 'semibold', mono: true },
+        { text: ' · Rev ', color: 'gray' },
         { text: String(queueInfo.dueReviewCount), color: 'teal', weight: 'semibold', mono: true },
         { text: ' · New ', color: 'gray' },
         { text: String(queueInfo.dueNewCount), color: 'blue', weight: 'semibold', mono: true },
-        { text: ' · Flag ', color: 'gray' },
-        { text: String(queueInfo.flaggedCount), color: 'amber', weight: 'semibold', mono: true },
-        { text: ' · Streak ', color: 'gray' },
+        { text: ' · ', color: 'gray' },
         { text: `${progress.streak}d`, color: 'green', weight: 'semibold', mono: true },
+        ...(hasCompactPacing
+          ? [
+              { text: ' · Cap ', color: 'gray' },
+              { text: String(progress.todayBaseLimit), color: 'amber', weight: 'semibold', mono: true },
+            ]
+          : []),
       ]
     : [
-        { text: '复习 ', color: 'gray' },
+        { text: '今日 ', color: 'gray' },
+        { text: `${progress.todayReviewed}/${totalTodayTarget}`, color: 'accent', weight: 'semibold', mono: true },
+        { text: ' · 复习 ', color: 'gray' },
         { text: String(queueInfo.dueReviewCount), color: 'teal', weight: 'semibold', mono: true },
         { text: ' · 新词 ', color: 'gray' },
         { text: String(queueInfo.dueNewCount), color: 'blue', weight: 'semibold', mono: true },
-        { text: ' · 红旗 ', color: 'gray' },
-        { text: String(queueInfo.flaggedCount), color: 'amber', weight: 'semibold', mono: true },
         { text: ' · 连胜 ', color: 'gray' },
         { text: `${progress.streak}天`, color: 'green', weight: 'semibold', mono: true },
+        ...(hasCompactPacing
+          ? [
+              { text: ' · 控量', color: 'amber', weight: 'semibold' },
+              { text: String(progress.todayBaseLimit), color: 'amber', weight: 'semibold', mono: true },
+            ]
+          : []),
       ]
 
   const isCurrentNew =
@@ -870,8 +1108,8 @@ export function vocabPanelData(store, locale, uiState = {}) {
       ? `Hook: ${rawHook}`
       : `记忆钩子：${rawHook}`
     : en
-      ? 'No hook yet. Tap Flag below or write your own.'
-      : '暂无钩子，可点下方「🚩 换助记」或折叠栏自己写一条。'
+      ? 'No hook yet. Open Card tools below to generate or ask AI.'
+      : '暂无助记，点下方「卡片工具」可一键生成或让聊天AI帮记。'
   const cardMnemonicSpans = rawHook
     ? [
         {
@@ -941,8 +1179,6 @@ export function vocabPanelData(store, locale, uiState = {}) {
   const budgetStr = ['10', '15', '20', '30'].includes(String(Math.round(settings.daily_budget_minutes)))
     ? String(Math.round(settings.daily_budget_minutes))
     : '15'
-  const plan = progress.adaptivePlan
-  const tomorrow = progress.tomorrowPreview
   const pacingSummary = settings.adaptive_pacing
     ? en
       ? `Smart MPC: today ${progress.todayBaseLimit} new (cap ${settings.daily_new_limit}) · ${settings.daily_budget_minutes}m budget · ${Math.round(settings.fsrs_retention * 100)}% R*`
@@ -966,9 +1202,8 @@ export function vocabPanelData(store, locale, uiState = {}) {
       : `明日预告：建议 ${tomorrow.recommended_limit} 新词（${tomorrow.badge_zh}）· ${tomorrow.reason}`
     : ''
 
-  const interventionRegimes = new Set(['emergency_brake', 'soft_damp', 'recovery_floor', 'slew_ramp'])
   const flashcardPacingNote =
-    settings.adaptive_pacing && plan && interventionRegimes.has(plan.regime)
+    hasCompactPacing
       ? en
         ? `${formatAdaptiveBadge(plan, 'en-US')}: today ${progress.todayBaseLimit} new (α=${plan.damping_alpha})`
         : `${formatAdaptiveBadge(plan, 'zh-CN')} · 今日新词调至 ${progress.todayBaseLimit}（阻尼 α=${plan.damping_alpha}）`
@@ -993,7 +1228,8 @@ export function vocabPanelData(store, locale, uiState = {}) {
     cardBadgeText,
     cardBadgeSpans,
     cardWord: current ? shortText(current.word, 60) : '',
-    cardMeaning: current ? shortText(current.meaning || (en ? '(No meaning yet)' : '还没填释义，点「🚩 换助记」补一条'), 180) : '',
+    cardPhonetic: current?.phonetic ? `/${shortText(current.phonetic, 48)}/` : '',
+    cardMeaning: current ? shortText(current.meaning || (en ? '(No meaning yet)' : '还没填释义，点「卡片工具」补一条'), 180) : '',
     cardMnemonic,
     cardMnemonicSpans,
     cardIntervals,
@@ -1021,11 +1257,10 @@ export function vocabPanelData(store, locale, uiState = {}) {
     ankiHint: shortText(uiState.ankiHint || '', 180),
     wordItems: pageResult.items.map(formatWordItem),
     tipText: en
-      ? 'Supports Anki .colpkg/.tsv, MoMo, Bubei, Eudic, Shanbay, and Baicizhan exports (up to 5,000 words).'
-      : '支持 Anki（.colpkg/.apkg/.tsv）及墨墨、不背单词、欧路、扇贝、百词斩 TXT/CSV 词表（上限 5,000 词）。',
+      ? 'Supports full JSON backup/restore, Anki .colpkg/.tsv, MoMo, Bubei, Eudic, Shanbay, and Baicizhan exports (up to 30,000 words).'
+      : '支持完整 JSON 备份恢复、Anki（.colpkg/.apkg/.tsv）及墨墨、不背单词、欧路、扇贝、百词斩词表（上限 30,000 词）。',
     packForm: {
-      pack: uiState.selectedPack || 'cet',
-      batch: uiState.selectedBatch || '30',
+      pack: uiState.selectedPack || 'postgrad',
     },
     addWordForm: {
       word: '',
@@ -1106,8 +1341,11 @@ function buildAnkiTabChildren(store, en, canPick, uiState) {
   const hintNode = buildHintCard(en, uiState)
 
   const localExportActions = [
-    { label: en ? 'Export TSV' : '导出 TSV 文件', icon: 'save', action: 'export-tsv-file' },
-    { label: en ? 'Copy TSV' : '复制 TSV', icon: 'copy', action: 'copy-tsv' },
+    { label: en ? 'Backup all JSON' : '备份全部数据', icon: 'save', action: 'backup-data' },
+    { label: en ? 'Export TSV' : '导出 TSV 文件', icon: 'download', action: 'export-tsv-file' },
+  ]
+  const copyTsvActions = [
+    { label: en ? 'Copy TSV' : '复制 TSV', icon: 'copy', action: 'copy-tsv', style: 'plain' },
   ]
 
   const ankiActions = [
@@ -1202,6 +1440,7 @@ function buildAnkiTabChildren(store, en, canPick, uiState) {
       ],
     },
     { type: 'actions', items: localExportActions },
+    { type: 'actions', items: copyTsvActions },
     { type: 'divider', size: 'S' },
     {
       type: 'stack',
@@ -1268,20 +1507,20 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
           children: [
             {
               type: 'text',
-              text: en ? 'Pick a pack and start' : '选个词包，立刻开背',
+              text: en ? 'Pick a full wordbook' : '选一本词书，直接开背',
               style: { size: 'subtitle', weight: 'semibold' },
             },
             {
               type: 'text',
               text: en
-                ? '4 packs x 500 words (FSRS v4.5 scheduling). Start with 30 words locally, zero tokens.'
-                : '4 套共 2,000 真实高频词，内置 FSRS 记忆算法，建议先领 30 词开背。',
+                ? 'Full open-source wordbooks (ECDICT MIT) with FSRS v4.5 scheduling & 2,000 refined hooks included. Zero tokens offline.'
+                : '接入开源全量词库（ECDICT MIT），保留 2,000 词精修钩子，内置 FSRS 防雪崩控量。整本直接开背，无需分批领取。',
               tone: 'muted',
               style: { size: 'caption' },
             },
           ],
         },
-        buildPackForm(en, caps?.locale, en ? 'Import & start' : '领词开背'),
+        buildPackForm(en, caps?.locale, en ? 'Start this book' : '开始背这本'),
         {
           type: 'collapsible',
           label: en ? 'Add your own term' : '自己加词条',
@@ -1309,44 +1548,24 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
   const hasUndo = Boolean(queueInfo?.progress?.hasUndo)
   const hasUnseen = (queueInfo?.totalNewCount || 0) > 0
   const isStyleSample = Boolean(queueInfo?.current?.style_sample)
-  const activePlan = queueInfo?.progress?.adaptivePlan
-  const showFlashcardPacingNote =
-    Boolean(queueInfo?.progress?.adaptivePacing) &&
-    Boolean(activePlan) &&
-    ['emergency_brake', 'soft_damp', 'recovery_floor', 'slew_ramp'].includes(activePlan.regime)
-  const hasTomorrowPreview = Boolean(queueInfo?.progress?.tomorrowPreview)
+  const hasPhonetic = Boolean(queueInfo?.current?.phonetic)
+  const intervals = queueInfo?.intervals || null
+  const fmtInt = (val) => (val ? String(val).replace(/分钟/g, '分') : '')
 
   const progressBandNode = {
     type: 'stack',
-    style: { card: 'surface', padding: 'M', gap: 'S' },
+    style: { card: 'surface', padding: 'S' },
     children: [
-      {
-        type: 'progress',
-        value: { $: 'data.todayProgressValue' },
-        max: { $: 'data.todayProgressMax' },
-        label: { $: 'data.todayProgressLabel' },
-        caption: { $: 'data.todayProgressCaption' },
-        tone: 'info',
-      },
       {
         type: 'text',
         text: { $: 'data.progressBandText' },
         spans: { $: 'data.progressBandSpans' },
         style: { size: 'caption', align: 'center' },
       },
-      ...(showFlashcardPacingNote
-        ? [
-            {
-              type: 'text',
-              text: { $: 'data.flashcardPacingNote' },
-              tone: 'muted',
-              style: { size: 'caption', align: 'center' },
-            },
-          ]
-        : []),
     ],
   }
 
+  const hasTomorrowPreview = Boolean(queueInfo?.progress?.tomorrowPreview)
   let cardTabChildren
   if (todayDone) {
     const doneActions = []
@@ -1444,12 +1663,21 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
         spans: { $: 'data.cardBadgeSpans' },
         style: { size: 'caption', align: 'center' },
       },
-      { type: 'spacer', size: 'S' },
       {
         type: 'text',
         text: { $: 'data.cardWord' },
         style: { size: 'display', weight: 'bold', align: 'center', maxLines: 2 },
       },
+      ...(hasPhonetic
+        ? [
+            {
+              type: 'text',
+              text: { $: 'data.cardPhonetic' },
+              tone: 'muted',
+              style: { size: 'caption', align: 'center', maxLines: 1 },
+            },
+          ]
+        : []),
     ]
 
     if (revealed) {
@@ -1462,7 +1690,7 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
         },
         {
           type: 'stack',
-          style: { card: 'surface', padding: 'M', gap: 'S' },
+          style: { card: 'surface', padding: 'S', gap: 'S' },
           children: [
             {
               type: 'text',
@@ -1472,16 +1700,10 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
             },
           ],
         },
-        {
-          type: 'text',
-          text: { $: 'data.cardIntervals' },
-          spans: { $: 'data.cardIntervalsSpans' },
-          style: { size: 'caption', align: 'center' },
-        },
       )
     } else {
       flashcardChildren.push(
-        { type: 'spacer', size: 'M' },
+        { type: 'spacer', size: 'S' },
         {
           type: 'text',
           text: en ? 'Recall the meaning, then flip.' : '先想一想意思，再点下面翻面。',
@@ -1491,47 +1713,92 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
       )
     }
 
-    const cardActions = revealed
+    const fmtRateLabel = (base, val) => {
+      const iv = fmtInt(val)
+      return iv ? `${base} ${iv}` : base
+    }
+    const ratingRows = revealed
       ? [
-          { label: en ? 'Again' : '忘了', icon: 'replay', action: 'card-again' },
-          { label: en ? 'Hard' : '模糊', icon: 'clock', action: 'card-hard' },
-          { label: en ? 'Good' : '认识', icon: 'check', action: 'card-good' },
-          { label: en ? 'Easy' : '太简单', icon: 'bolt', action: 'card-easy' },
+          {
+            type: 'actions',
+            items: [
+              {
+                label: fmtRateLabel(en ? 'Again' : '忘了', intervals?.again),
+                icon: 'replay',
+                action: 'card-again',
+                style: 'plain',
+              },
+              {
+                label: fmtRateLabel(en ? 'Hard' : '模糊', intervals?.hard),
+                icon: 'clock',
+                action: 'card-hard',
+                style: 'plain',
+              },
+            ],
+          },
+          {
+            type: 'actions',
+            items: [
+              {
+                label: fmtRateLabel(en ? 'Good' : '认识', intervals?.good),
+                icon: 'check',
+                action: 'card-good',
+              },
+              {
+                label: fmtRateLabel(en ? 'Easy' : '简单', intervals?.easy),
+                icon: 'bolt',
+                action: 'card-easy',
+                style: 'plain',
+              },
+            ],
+          },
         ]
-      : [{ label: en ? 'Show meaning' : '看释义', icon: 'read', action: 'reveal-card' }]
+      : [
+          {
+            type: 'actions',
+            items: [{ label: en ? 'Show meaning' : '看释义', icon: 'read', action: 'reveal-card' }],
+          },
+        ]
 
-    const utilityActions = []
-    if (revealed) {
-      utilityActions.push({ label: en ? '🚩 New hook' : '🚩 换助记', icon: 'flag', action: 'card-flag-rewrite' })
-      utilityActions.push({
-        label: isStyleSample ? (en ? '★ Style saved' : '★ 已设风格样本') : en ? 'Save as style' : '设为风格参考',
+    const hookActionRow = [
+      { label: en ? 'New hook' : '一键换助记', icon: 'flag', action: 'card-flag-rewrite', style: 'plain' },
+      { label: en ? 'Ask chat AI' : '让AI帮记', icon: 'chat', action: 'ask-ai-mnemonic', style: 'plain' },
+    ]
+    const secondaryActionRow = [
+      {
+        label: isStyleSample ? (en ? 'Style saved' : '已设风格样本') : en ? 'Save as style' : '设为风格参考',
         icon: 'star',
         action: 'toggle-style-sample',
-      })
-    }
-    if (hasUndo) {
-      utilityActions.push({ label: en ? 'Undo last' : '撤销上一张', icon: 'history', action: 'undo-review' })
-    }
+        style: 'plain',
+      },
+      hasUndo
+        ? { label: en ? 'Undo last' : '撤销上一张', icon: 'history', action: 'undo-review', style: 'plain' }
+        : { label: en ? 'Reset progress' : '重置本词进度', icon: 'refresh', action: 'reset-word-progress', style: 'plain' },
+    ]
+    const dangerActionRow = hasUndo
+      ? [
+          { label: en ? 'Reset progress' : '重置本词进度', icon: 'refresh', action: 'reset-word-progress', style: 'plain' },
+          { label: en ? 'Delete word' : '从词本删除', icon: 'delete', action: 'delete-word', style: 'plain' },
+        ]
+      : [{ label: en ? 'Delete word' : '从词本删除', icon: 'delete', action: 'delete-word', style: 'plain' }]
 
     cardTabChildren = [
       progressBandNode,
       {
         type: 'stack',
-        style: { card: 'tinted', background: 'accent', padding: 'L', gap: 'M' },
+        style: { card: 'tinted', background: 'accent', padding: 'M', gap: 'S' },
         children: flashcardChildren,
       },
-      { type: 'actions', items: cardActions },
-      ...(utilityActions.length > 0 ? [{ type: 'actions', items: utilityActions.slice(0, 4) }] : []),
+      ...ratingRows,
       {
         type: 'collapsible',
-        label: en ? 'Edit hook & card actions' : '编辑钩子与卡片操作',
+        label: en ? 'Card tools (hook / undo / edit)' : '卡片工具（换助记 / 撤销 / 编辑）',
         expanded: false,
         children: [
+          { type: 'actions', items: hookActionRow },
+          { type: 'actions', items: secondaryActionRow },
           buildEditHookForm(en),
-          {
-            type: 'actions',
-            items: [{ label: en ? 'Delete word' : '从词本删除', icon: 'delete', action: 'delete-word' }],
-          },
+          { type: 'actions', items: dangerActionRow },
         ],
       },
     ]
@@ -1577,9 +1844,9 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
               },
               {
                 type: 'collapsible',
-                label: en ? 'More from packs' : '续领内置词包',
+                label: en ? 'Add another wordbook' : '添加其他词书',
                 expanded: false,
-                children: [buildPackForm(en, caps?.locale, en ? 'Add batch' : '领取这一批')],
+                children: [buildPackForm(en, caps?.locale, en ? 'Add full book' : '整本加入词本')],
               },
               {
                 type: 'collapsible',
