@@ -44,8 +44,21 @@ export const name = 'dsh-go-study'
 export const inject = ['tools']
 
 const AUTO_SYNC_COOLDOWN_MS = 10_000
+const DEFAULT_TOAST_COOLDOWN_MS = 4_500
+const MAX_COPY_CHARS = 7_900
+const MAX_LINK_URL_CHARS = 2_000
 const REPO_ISSUES_URL = 'https://github.com/wysking/postgrad-study-engine/issues'
 const MAX_VOCAB_LIST_LIMIT = 30_000
+
+function clipByLines(text, maxChars = MAX_COPY_CHARS, suffix = '') {
+  const s = String(text || '')
+  if (s.length <= maxChars) return { text: s, truncated: false }
+  const budget = Math.max(100, maxChars - suffix.length)
+  const slice = s.slice(0, budget)
+  const lastNl = slice.lastIndexOf('\n')
+  const cut = lastNl >= Math.floor(budget * 0.5) ? slice.slice(0, lastNl) : slice
+  return { text: `${cut}${suffix}`, truncated: true }
+}
 
 let cachedPluginVersion = ''
 function getPluginVersion() {
@@ -94,7 +107,19 @@ function buildFeedbackReport(store, values = {}, en = false) {
   const titleSnippet = detail ? shortText(detail, 36) : en ? 'User feedback' : '用户反馈'
   const issueTitle = `[dsh-go-study v${version}] ${kindLabel}: ${titleSnippet}`
   const report = lines.join('\n')
-  const url = `${REPO_ISSUES_URL}/new?title=${encodeURIComponent(issueTitle)}&body=${encodeURIComponent(report)}&labels=${encodeURIComponent(kindRaw === 'bug' ? 'bug' : 'enhancement')}`
+  const label = kindRaw === 'bug' ? 'bug' : 'enhancement'
+  const makeUrl = (bodyText) =>
+    `${REPO_ISSUES_URL}/new?title=${encodeURIComponent(issueTitle)}&body=${encodeURIComponent(bodyText)}&labels=${encodeURIComponent(label)}`
+  let url = makeUrl(report)
+  if (url.length > MAX_LINK_URL_CHARS) {
+    const fallbackNote = en
+      ? '(Full report copied to clipboard — please paste it here.)'
+      : '（完整报告已复制到剪贴板，请直接在此粘贴）'
+    url = makeUrl(fallbackNote)
+    if (url.length > MAX_LINK_URL_CHARS) {
+      url = `${REPO_ISSUES_URL}/new?labels=${encodeURIComponent(label)}`
+    }
+  }
   return { report, url, issueTitle }
 }
 
@@ -264,6 +289,26 @@ export function apply(ctx, options = {}) {
   }
 
   const vocabUiStates = new Map()
+  const toastCooldownMs = Number.isFinite(options.toastCooldownMs) ? Math.max(0, options.toastCooldownMs) : DEFAULT_TOAST_COOLDOWN_MS
+  const nowMsFn = typeof options.nowMs === 'function' ? options.nowMs : () => Date.now()
+  const lastToastAtMs = new Map()
+  const emitToast = (channel, text, { force = false } = {}) => {
+    const clipped = shortText(text, 40)
+    if (!clipped) return null
+    const now = nowMsFn()
+    const last = lastToastAtMs.get(channel) ?? -Infinity
+    if (!force && toastCooldownMs > 0 && now - last < toastCooldownMs) {
+      return null
+    }
+    lastToastAtMs.set(channel, now)
+    return { type: 'toast', text: clipped }
+  }
+  const withToast = (channel, effects, text, opts) => {
+    const base = Array.isArray(effects) ? effects.slice() : [effects]
+    const toast = emitToast(channel, text, opts)
+    if (toast) base.push(toast)
+    return base
+  }
   const getVocabUi = (scope) => {
     const key = scope?.sessionId || '_default'
     let state = vocabUiStates.get(key)
@@ -411,19 +456,17 @@ export function apply(ctx, options = {}) {
     sctx.dshGo.on('toggle-study-mode', (scope, event) => {
       const en = isEnglish(event?.locale)
       const next = store.toggleStudySession(scope?.sessionId)
-      return [
-        { type: 'refresh', id: 'study-memory' },
-        {
-          type: 'toast',
-          text: en
-            ? next
-              ? 'Study mode on for this chat'
-              : 'Study mode paused for this chat'
-            : next
-              ? '本对话已开启学习模式'
-              : '本对话已暂停学习模式',
-        },
-      ]
+      return withToast(
+        'study-memory',
+        [{ type: 'refresh', id: 'study-memory' }],
+        en
+          ? next
+            ? 'Study mode on for this chat'
+            : 'Study mode paused for this chat'
+          : next
+            ? '本对话已开启学习模式'
+            : '本对话已暂停学习模式',
+      )
     })
 
     // Capsule 2: smart error-cause logger (silent distill on active chat, native form on blank chat).
@@ -524,10 +567,11 @@ export function apply(ctx, options = {}) {
               ? { auto_consolidate: values['data.settingsForm.autoConsolidate'] }
               : {}),
           })
-          return [
-            { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale, scope) },
-            { type: 'toast', text: en ? 'Settings saved' : '设置已保存' },
-          ]
+          return withToast(
+            'study-memory',
+            [{ type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale, scope) }],
+            en ? 'Settings saved' : '设置已保存',
+          )
         },
         'archive-now': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -578,15 +622,17 @@ export function apply(ctx, options = {}) {
           const detail = String(values['data.mistakeForm.detail'] || '').trim()
           if (!title) return { toast: en ? 'Enter a mistake cause first' : '先写一句错因再保存' }
           const { mistake, bumped } = store.addOrBumpMistake({ title, subject, detail })
-          return [
-            { type: 'refresh', id: 'study-memory' },
-            {
-              type: 'toast',
-              text: en
-                ? shortText(bumped ? `Logged (${mistake.count}x)` : `Saved: ${mistake.title}`, 40)
-                : shortText(bumped ? `已累加（${mistake.count} 次）：${mistake.title}` : `已记下：${mistake.title}`, 40),
-            },
-          ]
+          return withToast(
+            'study-memory',
+            [{ type: 'refresh', id: 'study-memory' }],
+            en
+              ? bumped
+                ? `Logged (${mistake.count}x)`
+                : `Saved: ${mistake.title}`
+              : bumped
+                ? `已累加（${mistake.count} 次）：${mistake.title}`
+                : `已记下：${mistake.title}`,
+          )
         },
         consolidate: (scope, event) => ({
           pending: { label: isEnglish(event?.locale) ? 'Refreshing…' : '正在整理记忆…', timeoutMs: 60_000 },
@@ -596,16 +642,33 @@ export function apply(ctx, options = {}) {
             if (res.status === 'updated') {
               return [
                 { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale, scope) },
-                { type: 'toast', text: en ? `Updated (${res.processed} notes)` : `已更新画像（整理 ${res.processed} 条）` },
+                { type: 'toast', text: shortText(en ? `Updated (${res.processed} notes)` : `已更新画像（整理 ${res.processed} 条）`, 40) },
               ]
             }
-            return { toast: res.reason || (en ? 'Nothing new to refresh' : '暂时没有新内容') }
+            return { toast: shortText(res.reason || (en ? 'Nothing new to refresh' : '暂时没有新内容'), 40) }
           },
         }),
-        'copy-summary': (_scope, event) => [
-          { type: 'copy', text: store.exportMarkdownSummary() },
-          { type: 'toast', text: isEnglish(event?.locale) ? 'Copied memory summary' : '已复制学习记忆摘要' },
-        ],
+        'copy-summary': (_scope, event) => {
+          const en = isEnglish(event?.locale)
+          const raw = store.exportMarkdownSummary()
+          const suffix = en
+            ? '\n…(truncated at 8k clipboard limit; use Backup for full data)'
+            : '\n…（已按剪贴板上限截断，完整内容请用「备份全部数据」）'
+          const clipped = clipByLines(raw, MAX_COPY_CHARS, suffix)
+          return [
+            { type: 'copy', text: clipped.text },
+            {
+              type: 'toast',
+              text: clipped.truncated
+                ? en
+                  ? 'Copied summary (truncated at 8k)'
+                  : '已复制摘要（超限已截断，完整请备份）'
+                : en
+                  ? 'Copied memory summary'
+                  : '已复制学习记忆摘要',
+            },
+          ]
+        },
         'practice-mistake': (_scope, event) => {
           const title = String(event?.value?.title || '').trim()
           const en = isEnglish(event?.locale)
@@ -620,39 +683,39 @@ export function apply(ctx, options = {}) {
           const en = isEnglish(event?.locale)
           const updated = id ? store.resolveMistake(id, true) : null
           if (!updated) return { toast: en ? 'Mistake not found' : '未找到这条错因' }
-          return [
-            { type: 'refresh', id: 'study-memory' },
-            { type: 'toast', text: en ? 'Marked fixed' : '已标为改掉，继续保持' },
-          ]
+          return withToast(
+            'study-memory',
+            [{ type: 'refresh', id: 'study-memory' }],
+            en ? 'Marked fixed' : '已标为改掉，继续保持',
+          )
         },
         'decrement-mistake': (_scope, event) => {
           const id = String(event?.value?.id || '')
           const en = isEnglish(event?.locale)
           const res = id ? store.decrementMistake(id) : null
           if (!res) return { toast: en ? 'Mistake not found' : '未找到这条错因' }
-          return [
-            { type: 'refresh', id: 'study-memory' },
-            {
-              type: 'toast',
-              text: res.deleted
-                ? en
-                  ? 'Removed mistaken entry'
-                  : '已删除这条误记错因'
-                : en
-                  ? `Count reduced to ${res.mistake.count}x`
-                  : `已减 1 次（剩余 ${res.mistake.count} 次）`,
-            },
-          ]
+          return withToast(
+            'study-memory',
+            [{ type: 'refresh', id: 'study-memory' }],
+            res.deleted
+              ? en
+                ? 'Removed mistaken entry'
+                : '已删除这条误记错因'
+              : en
+                ? `Count reduced to ${res.mistake.count}x`
+                : `已减 1 次（剩余 ${res.mistake.count} 次）`,
+          )
         },
         'delete-mistake': (_scope, event) => {
           const id = String(event?.value?.id || '')
           const en = isEnglish(event?.locale)
           const ok = id ? store.deleteMistake(id) : false
           if (!ok) return { toast: en ? 'Mistake not found' : '未找到这条错因' }
-          return [
-            { type: 'refresh', id: 'study-memory' },
-            { type: 'toast', text: en ? 'Deleted mistake entry' : '已删除误记错因' },
-          ]
+          return withToast(
+            'study-memory',
+            [{ type: 'refresh', id: 'study-memory' }],
+            en ? 'Deleted mistake entry' : '已删除误记错因',
+          )
         },
         'delete-record': (scope, event) => {
           const id = String(event?.value?.id || '')
@@ -662,7 +725,7 @@ export function apply(ctx, options = {}) {
           const update = isMemoryEmpty(store)
             ? { type: 'refresh', id: 'study-memory' }
             : { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale, scope) }
-          return [update, { type: 'toast', text: en ? 'Deleted note' : '已删除这条记录' }]
+          return withToast('study-memory', [update], en ? 'Deleted note' : '已删除这条记录')
         },
         'backup-data': (_scope, event) => {
           const en = isEnglish(event?.locale)
@@ -671,8 +734,15 @@ export function apply(ctx, options = {}) {
           if (out.ok) {
             return {
               toast: en
-                ? shortText(`Backed up to Download/${out.fileName}`, 44)
-                : shortText(`已备份到下载目录：${out.fileName}`, 44),
+                ? shortText(`Backed up to Download/${out.fileName}`, 40)
+                : shortText(`已备份到下载目录：${out.fileName}`, 40),
+            }
+          }
+          if (out.json.length > MAX_COPY_CHARS) {
+            return {
+              toast: en
+                ? 'Backup too large; enable file access'
+                : '数据较大，请开「访问手机文件」导出',
             }
           }
           return [
@@ -703,12 +773,12 @@ export function apply(ctx, options = {}) {
               {
                 type: 'toast',
                 text: en
-                  ? shortText(`Restored +${res.words}w +${res.mistakes}e +${res.records}n`, 44)
-                  : shortText(`已恢复：+${res.words}词 +${res.mistakes}错因 +${res.records}记录`, 44),
+                  ? shortText(`Restored +${res.words}w +${res.mistakes}e +${res.records}n`, 40)
+                  : shortText(`已恢复：+${res.words}词 +${res.mistakes}错因 +${res.records}记录`, 40),
               },
             ]
           } catch (err) {
-            return { toast: shortText(String(err?.message || (en ? 'Invalid backup JSON' : '备份文件格式无效')), 44) }
+            return { toast: shortText(String(err?.message || (en ? 'Invalid backup JSON' : '备份文件格式无效')), 40) }
           }
         },
         'submit-feedback-github': (_scope, event) => {
@@ -757,7 +827,7 @@ export function apply(ctx, options = {}) {
           const update = isMemoryEmpty(store)
             ? { type: 'refresh', id: 'study-memory' }
             : { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale, scope) }
-          return [update, { type: 'toast', text: en ? 'Removed latest note' : '已撤回最新一条记录' }]
+          return withToast('study-memory', [update], en ? 'Removed latest note' : '已撤回最新一条记录')
         },
       },
     })
@@ -769,31 +839,21 @@ export function apply(ctx, options = {}) {
       if (!current) return { toast: en ? 'No words due right now' : '今日任务已完成' }
       const rawElapsed = Date.now() - (Number(ui.cardShownAtMs) || Date.now())
       const elapsedMs = Math.max(1000, Math.min(120_000, rawElapsed))
-      const updated = store.reviewWord(current.word, rating, { locale: event?.locale, elapsedMs })
+      store.reviewWord(current.word, rating, { locale: event?.locale, elapsedMs })
       const next = store.getFlashcardQueue({ excludeWord: current.word, locale: event?.locale }).current
       ui.currentWord = next?.word || ''
       ui.revealed = false
       ui.cardShownAtMs = Date.now()
-      const toastText =
-        rating === 'again'
-          ? en
-            ? `Again · re-queued (${updated.intervalLabel})`
-            : `忘了 +1，${updated.intervalLabel}后重背`
-          : rating === 'hard'
-            ? en
-              ? `Hard · next in ${updated.intervalLabel}`
-              : `模糊 · ${updated.intervalLabel}后再看`
-            : rating === 'easy'
-              ? en
-                ? `Easy · next in ${updated.intervalLabel}`
-                : `太简单 · ${updated.intervalLabel}后再看`
-              : en
-                ? `Good · next in ${updated.intervalLabel}`
-                : `认识 · ${updated.intervalLabel}后复习`
-      return [
-        { type: 'refresh', id: 'anki-vocab' },
-        { type: 'toast', text: shortText(toastText, 40) },
-      ]
+      // Silent rating while cards remain avoids DSH Go toast-throttle warnings.
+      if (!next) {
+        return withToast(
+          'anki-vocab',
+          [{ type: 'refresh', id: 'anki-vocab' }],
+          en ? 'All caught up today!' : '今日背词打卡完成！',
+          { force: true },
+        )
+      }
+      return [{ type: 'refresh', id: 'anki-vocab' }]
     }
 
     // Panel 2: FSRS v4.5 flashcards, full open-source wordbooks, search/paging & sync.
@@ -835,10 +895,7 @@ export function apply(ctx, options = {}) {
             : imported > 0
               ? `已导入「${packLabel}」${imported} 词（共 ${total}）`
               : `「${packLabel}」已全部在词本里`
-          return [
-            { type: 'refresh', id: 'anki-vocab' },
-            { type: 'toast', text: shortText(toastText, 44) },
-          ]
+          return withToast('anki-vocab', [{ type: 'refresh', id: 'anki-vocab' }], toastText)
         },
         'add-word': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -851,15 +908,17 @@ export function apply(ctx, options = {}) {
           const ui = getVocabUi(scope)
           ui.currentWord = entry.word
           ui.revealed = false
-          return [
-            { type: 'refresh', id: 'anki-vocab' },
-            {
-              type: 'toast',
-              text: en
-                ? shortText(created ? `Added: ${entry.word}` : `Updated: ${entry.word}`, 40)
-                : shortText(created ? `已加入词本：${entry.word}` : `已更新：${entry.word}`, 40),
-            },
-          ]
+          return withToast(
+            'anki-vocab',
+            [{ type: 'refresh', id: 'anki-vocab' }],
+            en
+              ? created
+                ? `Added: ${entry.word}`
+                : `Updated: ${entry.word}`
+              : created
+                ? `已加入词本：${entry.word}`
+                : `已更新：${entry.word}`,
+          )
         },
         'reveal-card': (scope) => {
           const ui = getVocabUi(scope)
@@ -879,10 +938,11 @@ export function apply(ctx, options = {}) {
           const ui = getVocabUi(scope)
           ui.currentWord = res.word.word
           ui.revealed = true
-          return [
-            { type: 'refresh', id: 'anki-vocab' },
-            { type: 'toast', text: shortText(en ? `Undid: ${res.word.word}` : `已撤回：${res.word.word}`, 40) },
-          ]
+          return withToast(
+            'anki-vocab',
+            [{ type: 'refresh', id: 'anki-vocab' }],
+            en ? `Undid: ${res.word.word}` : `已撤回：${res.word.word}`,
+          )
         },
         'boost-new-quota': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -890,15 +950,13 @@ export function apply(ctx, options = {}) {
           const ui = getVocabUi(scope)
           ui.currentWord = ''
           ui.revealed = false
-          return [
-            { type: 'refresh', id: 'anki-vocab' },
-            {
-              type: 'toast',
-              text: en
-                ? `Added 10 new today (${progress.effectiveNewLimit} cap)`
-                : `今日已加练 10 个新词（上限 ${progress.effectiveNewLimit}）`,
-            },
-          ]
+          return withToast(
+            'anki-vocab',
+            [{ type: 'refresh', id: 'anki-vocab' }],
+            en
+              ? `Added 10 new today (${progress.effectiveNewLimit} cap)`
+              : `今日已加练 10 个新词（上限 ${progress.effectiveNewLimit}）`,
+          )
         },
         'edit-mnemonic': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -910,10 +968,11 @@ export function apply(ctx, options = {}) {
           store.updateMnemonic(current.word, nextHook, true, { source: 'user' })
           ui.currentWord = current.word
           ui.revealed = true
-          return [
-            { type: 'refresh', id: 'anki-vocab' },
-            { type: 'toast', text: shortText(en ? `Saved hook: ${current.word}` : `已保存我的钩子：${current.word}`, 40) },
-          ]
+          return withToast(
+            'anki-vocab',
+            [{ type: 'refresh', id: 'anki-vocab' }],
+            en ? `Saved hook: ${current.word}` : `已保存我的钩子：${current.word}`,
+          )
         },
         'toggle-style-sample': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -927,19 +986,17 @@ export function apply(ctx, options = {}) {
           ui.currentWord = current.word
           ui.revealed = true
           const saved = Boolean(updated?.style_sample)
-          return [
-            { type: 'refresh', id: 'anki-vocab' },
-            {
-              type: 'toast',
-              text: en
-                ? saved
-                  ? `Saved as style sample: ${current.word}`
-                  : `Removed style sample: ${current.word}`
-                : saved
-                  ? `已设为 AI 风格参考：${current.word}`
-                  : `已取消风格参考：${current.word}`,
-            },
-          ]
+          return withToast(
+            'anki-vocab',
+            [{ type: 'refresh', id: 'anki-vocab' }],
+            en
+              ? saved
+                ? `Saved as style sample: ${current.word}`
+                : `Removed style sample: ${current.word}`
+              : saved
+                ? `已设为 AI 风格参考：${current.word}`
+                : `已取消风格参考：${current.word}`,
+          )
         },
         'save-fsrs-settings': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -976,10 +1033,7 @@ export function apply(ctx, options = {}) {
             : en
               ? `Saved: ${next.daily_new_limit}/day, ${Math.round(next.fsrs_retention * 100)}%`
               : `已保存：每日 ${next.daily_new_limit} 新词 · 保留率 ${Math.round(next.fsrs_retention * 100)}%`
-          return [
-            { type: 'refresh', id: 'anki-vocab' },
-            { type: 'toast', text: shortText(toastText, 40) },
-          ]
+          return withToast('anki-vocab', [{ type: 'refresh', id: 'anki-vocab' }], toastText)
         },
         'delete-word': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -990,10 +1044,11 @@ export function apply(ctx, options = {}) {
           const next = store.getFlashcardQueue({ locale: event?.locale }).current
           ui.currentWord = next?.word || ''
           ui.revealed = false
-          return [
-            { type: 'refresh', id: 'anki-vocab' },
-            { type: 'toast', text: en ? `Deleted ${current.word}` : shortText(`已删除：${current.word}`, 40) },
-          ]
+          return withToast(
+            'anki-vocab',
+            [{ type: 'refresh', id: 'anki-vocab' }],
+            en ? `Deleted ${current.word}` : `已删除：${current.word}`,
+          )
         },
         'reset-word-progress': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -1004,13 +1059,11 @@ export function apply(ctx, options = {}) {
           ui.currentWord = current.word
           ui.revealed = false
           ui.cardShownAtMs = Date.now()
-          return [
-            { type: 'refresh', id: 'anki-vocab' },
-            {
-              type: 'toast',
-              text: en ? shortText(`Reset progress: ${current.word}`, 40) : shortText(`已重置进度：${current.word}`, 40),
-            },
-          ]
+          return withToast(
+            'anki-vocab',
+            [{ type: 'refresh', id: 'anki-vocab' }],
+            en ? `Reset progress: ${current.word}` : `已重置进度：${current.word}`,
+          )
         },
         'ask-ai-mnemonic': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -1026,8 +1079,15 @@ export function apply(ctx, options = {}) {
           if (out.ok) {
             return {
               toast: en
-                ? shortText(`Backed up to Download/${out.fileName}`, 44)
-                : shortText(`已备份到下载目录：${out.fileName}`, 44),
+                ? shortText(`Backed up to Download/${out.fileName}`, 40)
+                : shortText(`已备份到下载目录：${out.fileName}`, 40),
+            }
+          }
+          if (out.json.length > MAX_COPY_CHARS) {
+            return {
+              toast: en
+                ? 'Backup too large; enable file access'
+                : '数据较大，请开「访问手机文件」导出',
             }
           }
           return [
@@ -1104,19 +1164,17 @@ export function apply(ctx, options = {}) {
           store.updateSettings({ anki_custom_path: pathVal })
           const ui = getVocabUi(scope)
           ui.ankiHint = ''
-          return [
-            { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) },
-            {
-              type: 'toast',
-              text: en
-                ? pathVal
-                  ? 'Saved custom Anki path'
-                  : 'Cleared custom Anki path'
-                : pathVal
-                  ? '已记住自定义扫盘路径'
-                  : '已恢复默认扫盘路径',
-            },
-          ]
+          return withToast(
+            'anki-vocab',
+            [{ type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) }],
+            en
+              ? pathVal
+                ? 'Saved custom Anki path'
+                : 'Cleared custom Anki path'
+              : pathVal
+                ? '已记住自定义扫盘路径'
+                : '已恢复默认扫盘路径',
+          )
         },
         'sync-anki': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -1223,8 +1281,8 @@ export function apply(ctx, options = {}) {
                 {
                   type: 'toast',
                   text: en
-                    ? shortText(`Restored +${res.words}w +${res.mistakes}e +${res.records}n`, 44)
-                    : shortText(`已恢复：+${res.words}词 +${res.mistakes}错因 +${res.records}记录`, 44),
+                    ? shortText(`Restored +${res.words}w +${res.mistakes}e +${res.records}n`, 40)
+                    : shortText(`已恢复：+${res.words}词 +${res.mistakes}错因 +${res.records}记录`, 40),
                 },
               ]
             }
@@ -1298,19 +1356,17 @@ export function apply(ctx, options = {}) {
           const current = store.listVocab({ limit: MAX_VOCAB_LIST_LIMIT }).words.find((w) => w.word.toLowerCase() === word.toLowerCase())
           const nextFlag = current ? !current.flagged : true
           store.flagWord(word, nextFlag)
-          return [
-            { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) },
-            {
-              type: 'toast',
-              text: en
-                ? nextFlag
-                  ? `Flagged ${word}`
-                  : `Unflagged ${word}`
-                : nextFlag
-                  ? `已标红旗：${word}`
-                  : `已取消红旗：${word}`,
-            },
-          ]
+          return withToast(
+            'anki-vocab',
+            [{ type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) }],
+            en
+              ? nextFlag
+                ? `Flagged ${word}`
+                : `Unflagged ${word}`
+              : nextFlag
+                ? `已标红旗：${word}`
+                : `已取消红旗：${word}`,
+          )
         },
         'rewrite-flags': (scope, event) => ({
           pending: { label: isEnglish(event?.locale) ? 'Rewriting…' : '正在重写助记…', timeoutMs: 60_000 },
@@ -1323,7 +1379,7 @@ export function apply(ctx, options = {}) {
                 { type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) },
                 {
                   type: 'toast',
-                  text: en ? `Updated ${res.updated} hook(s)` : `已重写 ${res.updated} 个红旗词助记`,
+                  text: shortText(en ? `Updated ${res.updated} hook(s)` : `已重写 ${res.updated} 个红旗词助记`, 40),
                 },
               ]
             }
@@ -1337,11 +1393,19 @@ export function apply(ctx, options = {}) {
           const en = isEnglish(event?.locale)
           const { words } = store.listVocab({ limit: MAX_VOCAB_LIST_LIMIT })
           if (words.length === 0) return { toast: en ? 'Deck is empty' : '词本还是空的' }
+          const rawTsv = exportAnkiUpdateTsv(words)
+          const clipped = clipByLines(rawTsv, MAX_COPY_CHARS, '')
           return [
-            { type: 'copy', text: exportAnkiUpdateTsv(words) },
+            { type: 'copy', text: clipped.text },
             {
               type: 'toast',
-              text: en ? `Copied ${words.length} words TSV` : `已复制 ${words.length} 词 TSV，可导入 Anki`,
+              text: clipped.truncated
+                ? en
+                  ? 'Copied partial TSV (use Export file)'
+                  : '已复制部分 TSV，完整请点导出文件'
+                : en
+                  ? `Copied ${words.length} words TSV`
+                  : `已复制 ${words.length} 词 TSV，可导入 Anki`,
             },
           ]
         },

@@ -375,13 +375,13 @@ test('reviewer consolidates memory, distills mistake, and rewrites single/batch 
   }
 })
 
-test('plugin 0.5.1 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbooks with 100% hooks, opt-in background tasks, per-chat toggle, search/paging, backup/restore, and feedback', async () => {
+test('plugin 0.5.2 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbooks with 100% hooks, opt-in background tasks, per-chat toggle, search/paging, backup/restore, and feedback', async () => {
   ensureToolsStub()
   const mod = await import(pathToFileURL(join(PLUGIN_ROOT, 'lib/index.mjs')).href)
   assert.equal(mod.inject.includes('dshGo'), false)
 
   const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.5.1')
+  assert.equal(pkg.version, '0.5.2')
   assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
   assert.equal(pkg.dshGo.contributes['session.actions'][0].id, 'toggle-study-mode')
 
@@ -652,15 +652,19 @@ test('plugin 0.5.1 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
     assert.equal(store.getSettings().daily_new_limit, 10)
     assert.equal(store.getSettings().fsrs_retention, 0.95)
 
-    panels.get('anki-vocab').actions['card-again']({ sessionId: 's1' }, { locale: 'zh-CN' })
-    panels.get('anki-vocab').actions['card-hard']({ sessionId: 's1' }, { locale: 'zh-CN' })
-    panels.get('anki-vocab').actions['card-good']({ sessionId: 's1' }, { locale: 'zh-CN' })
-    panels.get('anki-vocab').actions['card-easy']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    const rGood = panels.get('anki-vocab').actions['card-again']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.deepEqual(rGood, [{ type: 'refresh', id: 'anki-vocab' }])
+    const rHard = panels.get('anki-vocab').actions['card-hard']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.deepEqual(rHard, [{ type: 'refresh', id: 'anki-vocab' }])
+    const rPass = panels.get('anki-vocab').actions['card-good']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.deepEqual(rPass, [{ type: 'refresh', id: 'anki-vocab' }])
+    const rEasy = panels.get('anki-vocab').actions['card-easy']({ sessionId: 's1' }, { locale: 'zh-CN' })
+    assert.deepEqual(rEasy, [{ type: 'refresh', id: 'anki-vocab' }])
 
-    // Undo restores the last reviewed card immediately
+    // Undo restores the last reviewed card immediately (toast may be throttled right after prior action)
     const undone = panels.get('anki-vocab').actions['undo-review']({ sessionId: 's1' }, { locale: 'zh-CN' })
     assert.equal(undone[0].type, 'refresh')
-    assert.match(undone[1].text, /已撤回/)
+    if (undone[1]) assert.match(undone[1].text, /已撤回/)
 
     // Boost +10 daily new quota
     const boosted = panels.get('anki-vocab').actions['boost-new-quota']({ sessionId: 's1' }, { locale: 'zh-CN' })
@@ -681,7 +685,7 @@ test('plugin 0.5.1 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
 
     const resetRes = panels.get('anki-vocab').actions['reset-word-progress']({ sessionId: 's1' }, { locale: 'zh-CN' })
     assert.equal(resetRes[0].type, 'refresh')
-    assert.match(resetRes[1].text, /已重置进度/)
+    if (resetRes[1]) assert.match(resetRes[1].text, /已重置进度/)
 
     // 6. Manual add-word form (non-English concept) + delete-word
     const addWord = panels.get('anki-vocab').actions['add-word'](
@@ -748,7 +752,7 @@ test('plugin 0.5.1 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
     assert.equal(fbGit[0].type, 'copy')
     assert.equal(fbGit[1].type, 'link')
     assert.match(fbGit[1].url, /^https:\/\/github\.com\/wysking\/postgrad-study-engine\/issues\/new\?/)
-    assert.equal(fbGit[0].text.includes('dsh-go-study v0.5.1'), true)
+    assert.equal(fbGit[0].text.includes('dsh-go-study v0.5.2'), true)
     assert.equal(fbGit[0].text.includes('概率题分母需要再确认'), false)
 
     const fbCopyChannel = panels.get('study-memory').actions['submit-feedback-github'](
@@ -761,7 +765,7 @@ test('plugin 0.5.1 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
     assert.equal(fbCopyChannel.some((e) => e.type === 'link'), false)
     assert.equal(fbCopyChannel[0].type, 'copy')
     assert.equal(fbCopyChannel[0].text.includes('某个词释义漏了一个常用义项'), true)
-    assert.equal(fbCopyChannel[0].text.includes('dsh-go-study v0.5.1'), true)
+    assert.equal(fbCopyChannel[0].text.includes('dsh-go-study v0.5.2'), true)
 
     const fbCopy = panels.get('study-memory').actions['copy-feedback'](
       {},
@@ -937,6 +941,99 @@ test('plugin 0.5.1 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
     } finally {
       rmSync(isolatedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
+
+    for (const cleanup of ctx.effects) cleanup()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('toast throttling suppresses rapid duplicates and enforces protocol copy/url/toast length limits', async () => {
+  ensureToolsStub()
+  const mod = await import(pathToFileURL(join(PLUGIN_ROOT, 'lib/index.mjs')).href)
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-throttle-'))
+  let fakeNow = 10_000
+  try {
+    const panels = new Map()
+    const ctx = makeMockCtx({
+      tools: { register: () => () => {} },
+      dshGo: {
+        on: () => {},
+        panel: (id, def) => panels.set(id, def),
+        strip: () => () => {},
+        readPickedFile: () => Buffer.alloc(0),
+      },
+    })
+    mod.apply(ctx, {
+      storeRoot: dir,
+      toastCooldownMs: 4500,
+      nowMs: () => fakeNow,
+      tsvExportDirs: [join(dir, 'nonexistent-dl')],
+    })
+
+    const store = createStudyStore({ rootDir: dir })
+    const m1 = store.addOrBumpMistake({ title: '错因A' }).mistake
+    const m2 = store.addOrBumpMistake({ title: '错因B' }).mistake
+    const m3 = store.addOrBumpMistake({ title: '错因C' }).mistake
+
+    // First delete emits refresh + toast; rapid second omits toast; after cooldown emits toast again.
+    const d1 = panels.get('study-memory').actions['delete-mistake']({}, { locale: 'zh-CN', value: { id: m1.id } })
+    assert.equal(d1.length, 2)
+    assert.equal(d1[1].type, 'toast')
+    assert.ok(d1[1].text.length <= 40)
+
+    fakeNow += 1000
+    const d2 = panels.get('study-memory').actions['delete-mistake']({}, { locale: 'zh-CN', value: { id: m2.id } })
+    assert.deepEqual(d2, [{ type: 'refresh', id: 'study-memory' }])
+
+    fakeNow += 5000
+    const d3 = panels.get('study-memory').actions['delete-mistake']({}, { locale: 'zh-CN', value: { id: m3.id } })
+    assert.equal(d3.length, 2)
+    assert.equal(d3[1].type, 'toast')
+
+    // Rapid toggle-flag throttles on anki-vocab channel independently.
+    store.upsertWord({ word: 'alpha', meaning: '第一' })
+    store.upsertWord({ word: 'beta', meaning: '第二' })
+    const f1 = panels.get('anki-vocab').actions['toggle-flag']({ sessionId: 's1' }, { locale: 'zh-CN', value: { word: 'alpha' } })
+    assert.equal(f1.length, 2)
+    assert.equal(f1[1].type, 'toast')
+    fakeNow += 500
+    const f2 = panels.get('anki-vocab').actions['toggle-flag']({ sessionId: 's1' }, { locale: 'zh-CN', value: { word: 'beta' } })
+    assert.equal(f2.length, 1)
+    assert.equal(f2[0].type, 'patch')
+
+    // Long feedback detail still yields a compliant GitHub URL <= 2000 chars.
+    const fb = panels.get('study-memory').actions['submit-feedback-github'](
+      {},
+      {
+        locale: 'zh-CN',
+        value: {
+          values: {
+            'data.feedbackForm.kind': 'bug',
+            'data.feedbackForm.channel': 'github',
+            'data.feedbackForm.detail': '复现步骤'.repeat(300),
+            'data.feedbackForm.includeDiag': true,
+          },
+        },
+      },
+    )
+    assert.equal(fb[1].type, 'link')
+    assert.ok(fb[1].url.length <= 2000, `URL too long: ${fb[1].url.length}`)
+
+    // Huge markdown summary is capped at <= 8000 chars on clipboard copy.
+    for (let i = 0; i < 60; i += 1) {
+      store.addRecord({ summary: `长学习记录第${i}条：`.repeat(12) })
+    }
+    const sum = panels.get('study-memory').actions['copy-summary']({}, { locale: 'zh-CN' })
+    assert.equal(sum[0].type, 'copy')
+    assert.ok(sum[0].text.length <= 8000, `copy-summary too long: ${sum[0].text.length}`)
+    assert.ok(sum[1].text.length <= 40)
+
+    // Oversized JSON backup without Download dir emits toast instead of violating 8000 copy limit.
+    store.importWordPack('postgrad', getWordPack('postgrad').words)
+    const bak = panels.get('study-memory').actions['backup-data']({}, { locale: 'zh-CN' })
+    assert.equal(bak.toast !== undefined, true)
+    assert.ok(bak.toast.length <= 40)
 
     for (const cleanup of ctx.effects) cleanup()
   } finally {
