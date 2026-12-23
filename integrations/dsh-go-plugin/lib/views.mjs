@@ -1513,8 +1513,8 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
             {
               type: 'text',
               text: en
-                ? 'Full open-source wordbooks (ECDICT MIT) with FSRS v4.5 scheduling & 2,000 refined hooks included. Zero tokens offline.'
-                : '接入开源全量词库（ECDICT MIT），保留 2,000 词精修钩子，内置 FSRS 防雪崩控量。整本直接开背，无需分批领取。',
+                ? 'Full open-source wordbooks (ECDICT MIT, 11,476 words) — every word ships with a refined memory hook and FSRS v4.5 scheduling.'
+                : '接入开源全量词库（ECDICT MIT，1.1 万词），每词自带精修记忆钩子，内置 FSRS 防雪崩控量。整本直接开背，无需分批领取。',
               tone: 'muted',
               style: { size: 'caption' },
             },

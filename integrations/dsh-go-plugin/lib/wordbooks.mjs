@@ -1,6 +1,6 @@
 /**
- * Lazy-loaded full open-source wordbooks (gzip-compressed JSON under ./packs/).
- * Combines MIT-licensed ECDICT syllabus coverage with 2,000 preserved refined hooks.
+ * Lazy-loaded deduplicated open-source wordbooks (11,476 unique words, 100% with refined hooks).
+ * Stored as shared vocab_core.json.gz + per-syllabus index syllabi.json.gz to stay compact.
  */
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
@@ -8,43 +8,38 @@ import { gunzipSync } from 'node:zlib'
 export const WORD_PACK_META = Object.freeze([
   Object.freeze({
     id: 'postgrad',
-    file: 'postgrad.json.gz',
     count: 5032,
-    refinedHooks: 1236,
+    refinedHooks: 5032,
     label: Object.freeze({ zh: '考研大纲', en: 'Grad Exam' }),
-    description: Object.freeze({ zh: '考研英语完整考纲 + 精修助记', en: 'Full Postgrad syllabus + refined hooks' }),
+    description: Object.freeze({ zh: '考研英语完整考纲（每词精修助记）', en: 'Full Postgrad syllabus with refined hooks' }),
   }),
   Object.freeze({
     id: 'cet4',
-    file: 'cet4.json.gz',
     count: 3901,
-    refinedHooks: 720,
+    refinedHooks: 3901,
     label: Object.freeze({ zh: '四级大纲', en: 'CET-4' }),
-    description: Object.freeze({ zh: '四级完整考纲 + 精修助记', en: 'Full CET-4 syllabus + refined hooks' }),
+    description: Object.freeze({ zh: '四级完整考纲（每词精修助记）', en: 'Full CET-4 syllabus with refined hooks' }),
   }),
   Object.freeze({
     id: 'cet6',
-    file: 'cet6.json.gz',
     count: 5403,
-    refinedHooks: 1016,
+    refinedHooks: 5403,
     label: Object.freeze({ zh: '六级大纲', en: 'CET-6' }),
-    description: Object.freeze({ zh: '六级完整考纲 + 精修助记', en: 'Full CET-6 syllabus + refined hooks' }),
+    description: Object.freeze({ zh: '六级完整考纲（每词精修助记）', en: 'Full CET-6 syllabus with refined hooks' }),
   }),
   Object.freeze({
     id: 'ielts_toefl',
-    file: 'ielts_toefl.json.gz',
     count: 9296,
-    refinedHooks: 1622,
+    refinedHooks: 9296,
     label: Object.freeze({ zh: '雅思/托福', en: 'IELTS / TOEFL' }),
-    description: Object.freeze({ zh: '雅思与托福完整词表 + 精修助记', en: 'Full IELTS & TOEFL list + refined hooks' }),
+    description: Object.freeze({ zh: '雅思与托福完整词表（每词精修助记）', en: 'Full IELTS & TOEFL list with refined hooks' }),
   }),
   Object.freeze({
     id: 'daily_work',
-    file: 'daily_work.json.gz',
     count: 2000,
-    refinedHooks: 656,
+    refinedHooks: 2000,
     label: Object.freeze({ zh: '日常/职场', en: 'Daily & Work' }),
-    description: Object.freeze({ zh: '高频沟通与职场实用词', en: 'High-frequency daily & work vocabulary' }),
+    description: Object.freeze({ zh: '高频沟通与职场实用词（每词精修助记）', en: 'High-frequency daily & work words with hooks' }),
   }),
 ])
 
@@ -52,25 +47,37 @@ const PACK_ALIASES = Object.freeze({
   cet: 'cet4',
 })
 
+let coreCache = null
+let syllabiCache = null
 const packCache = new Map()
 
-function loadPackWords(meta) {
-  if (packCache.has(meta.id)) return packCache.get(meta.id)
-  const gz = readFileSync(new URL(`./packs/${meta.file}`, import.meta.url))
-  const raw = gunzipSync(gz).toString('utf8')
-  const rows = JSON.parse(raw)
-  const words = Object.freeze(
-    rows
-      .filter((r) => r && typeof r.w === 'string' && r.w.trim())
-      .map((r) =>
+function loadCoreData() {
+  if (!coreCache) {
+    const gz = readFileSync(new URL('./packs/vocab_core.json.gz', import.meta.url))
+    const rows = JSON.parse(gunzipSync(gz).toString('utf8'))
+    coreCache = Object.freeze(
+      rows.map((r) =>
         Object.freeze({
-          word: r.w.trim(),
+          word: String(r.w || '').trim(),
           phonetic: typeof r.p === 'string' ? r.p.trim() : '',
           meaning: typeof r.m === 'string' ? r.m.trim() : '',
           mnemonic: typeof r.h === 'string' ? r.h.trim() : '',
         }),
       ),
-  )
+    )
+  }
+  if (!syllabiCache) {
+    const gz = readFileSync(new URL('./packs/syllabi.json.gz', import.meta.url))
+    syllabiCache = JSON.parse(gunzipSync(gz).toString('utf8'))
+  }
+  return { core: coreCache, syllabi: syllabiCache }
+}
+
+function loadPackWords(meta) {
+  if (packCache.has(meta.id)) return packCache.get(meta.id)
+  const { core, syllabi } = loadCoreData()
+  const indices = Array.isArray(syllabi[meta.id]) ? syllabi[meta.id] : []
+  const words = Object.freeze(indices.map((i) => core[i]).filter((w) => w && w.word))
   packCache.set(meta.id, words)
   return words
 }

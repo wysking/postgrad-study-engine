@@ -142,7 +142,7 @@ function makeTinyColpkg(dir) {
   return Buffer.concat([local, compressed, cd, eocd])
 }
 
-test('built-in wordbooks load 5 full ECDICT books, keep all refined hooks lint-clean, and support cet alias', () => {
+test('built-in wordbooks load 5 deduplicated ECDICT books with 100% lint-clean hooks and cet alias', () => {
   assert.deepEqual(WORD_PACKS.map((p) => p.id), ['postgrad', 'cet4', 'cet6', 'ielts_toefl', 'daily_work'])
   assert.equal(getWordPack('cet').id, 'cet4')
 
@@ -154,37 +154,48 @@ test('built-in wordbooks load 5 full ECDICT books, keep all refined hooks lint-c
     daily_work: 1800,
   }
   const failures = []
-  const uniqueHooks = new Set()
+  const uniqueWords = new Map()
+  const prefixCounts = new Map()
   let totalWords = 0
   let totalPhonetic = 0
 
   for (const pack of WORD_PACKS) {
     assert.ok(pack.words.length >= minExpected[pack.id], `${pack.id} too small: ${pack.words.length}`)
     assert.equal(pack.words.length, pack.count, `${pack.id} meta count mismatch`)
+    assert.equal(pack.refinedHooks, pack.count, `${pack.id} refinedHooks should equal count`)
     const unique = new Set(pack.words.map((w) => w.word.toLowerCase()))
     assert.equal(unique.size, pack.words.length, `${pack.id} has duplicate words`)
     totalWords += pack.words.length
 
-    let refinedCount = 0
     for (const w of pack.words) {
       assert.ok(w.word && w.meaning, `${pack.id}:${w.word} missing word or meaning`)
+      assert.ok(w.mnemonic, `${pack.id}:${w.word} missing mnemonic`)
       if (w.phonetic) totalPhonetic += 1
-      if (w.mnemonic) {
-        refinedCount += 1
-        uniqueHooks.add(`${w.word.toLowerCase()}::${w.mnemonic}`)
+      const key = w.word.toLowerCase()
+      if (!uniqueWords.has(key)) {
+        uniqueWords.set(key, w)
         const check = lintMnemonic(w.word, w.meaning, w.mnemonic)
         if (!check.ok) {
           failures.push(`${pack.id}:${w.word}:${check.reasons.join(',')}:${w.mnemonic}`)
         }
+        const p6 = [...w.mnemonic].slice(0, 6).join('')
+        prefixCounts.set(p6, (prefixCounts.get(p6) || 0) + 1)
       }
     }
-    assert.equal(refinedCount, pack.refinedHooks, `${pack.id} refined hook count mismatch`)
-    assert.ok(refinedCount >= 500, `${pack.id} should preserve >= 500 refined hooks`)
+  }
+  let maxPrefixCount = 0
+  let maxPrefix = ''
+  for (const [prefix, cnt] of prefixCounts.entries()) {
+    if (cnt > maxPrefixCount) {
+      maxPrefixCount = cnt
+      maxPrefix = prefix
+    }
   }
   assert.equal(failures.length, 0, `Mnemonic lint failures (${failures.length}):\n${failures.slice(0, 20).join('\n')}`)
   assert.ok(totalWords > 25000, `Expected >25k total entries across 5 wordbooks, got ${totalWords}`)
   assert.ok(totalPhonetic > 24000, `Expected phonetic data coverage, got ${totalPhonetic}`)
-  assert.ok(uniqueHooks.size >= 1800, `Expected ~2000 preserved unique refined hooks, got ${uniqueHooks.size}`)
+  assert.ok(uniqueWords.size >= 11000, `Expected >=11k unique words with 100% hooks, got ${uniqueWords.size}`)
+  assert.ok(maxPrefixCount <= 45, `Top 6-char prefix "${maxPrefix}" repeated ${maxPrefixCount} times (>45)`)
 })
 
 test('toolCard catches errors, strips undefined/NaN, and enforces 8 KiB cap', () => {
@@ -364,13 +375,13 @@ test('reviewer consolidates memory, distills mistake, and rewrites single/batch 
   }
 })
 
-test('plugin 0.5.0 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbooks, opt-in background tasks, per-chat toggle, search/paging, backup/restore, and feedback', async () => {
+test('plugin 0.5.1 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbooks with 100% hooks, opt-in background tasks, per-chat toggle, search/paging, backup/restore, and feedback', async () => {
   ensureToolsStub()
   const mod = await import(pathToFileURL(join(PLUGIN_ROOT, 'lib/index.mjs')).href)
   assert.equal(mod.inject.includes('dshGo'), false)
 
   const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.5.0')
+  assert.equal(pkg.version, '0.5.1')
   assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
   assert.equal(pkg.dshGo.contributes['session.actions'][0].id, 'toggle-study-mode')
 
@@ -737,7 +748,7 @@ test('plugin 0.5.0 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
     assert.equal(fbGit[0].type, 'copy')
     assert.equal(fbGit[1].type, 'link')
     assert.match(fbGit[1].url, /^https:\/\/github\.com\/wysking\/postgrad-study-engine\/issues\/new\?/)
-    assert.equal(fbGit[0].text.includes('dsh-go-study v0.5.0'), true)
+    assert.equal(fbGit[0].text.includes('dsh-go-study v0.5.1'), true)
     assert.equal(fbGit[0].text.includes('概率题分母需要再确认'), false)
 
     const fbCopyChannel = panels.get('study-memory').actions['submit-feedback-github'](
@@ -750,7 +761,7 @@ test('plugin 0.5.0 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
     assert.equal(fbCopyChannel.some((e) => e.type === 'link'), false)
     assert.equal(fbCopyChannel[0].type, 'copy')
     assert.equal(fbCopyChannel[0].text.includes('某个词释义漏了一个常用义项'), true)
-    assert.equal(fbCopyChannel[0].text.includes('dsh-go-study v0.5.0'), true)
+    assert.equal(fbCopyChannel[0].text.includes('dsh-go-study v0.5.1'), true)
 
     const fbCopy = panels.get('study-memory').actions['copy-feedback'](
       {},

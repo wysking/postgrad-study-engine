@@ -1,13 +1,13 @@
 {
   "name": "dsh-go-study",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "title": {
     "zh": "学习搭子 · 背词防忘 · 错题本 · 长期记忆",
     "en": "Study Buddy · Smart Vocab, Error Log & Long-Term Memory"
   },
   "summary": {
-    "zh": "把手机里的 AI 变成真正懂你、陪你上岸的私人学习搭子。① 背单词总忘还怕复习雪崩？内置四六级、考研、雅思托福与职场 2000 高频词，每词自带好记的记忆钩子，背不住可让 AI 按你的脑洞换助记，并根据遗忘规律自动控量防崩溃。② 新开对话 AI 就失忆？它会持续记住你的学习进度与知识盲区，聊得越久越像跟了你半年的私教。③ 错题聊完就沉底？一键记入错题本，反复错的坑自动标重点，随时针对薄弱点出同类题练到彻底改掉。",
-    "en": "Turn your mobile AI into a personal study buddy that truly remembers you. (1) Tired of forgetting words or drowning in overdue reviews? Includes 2,000 high-frequency words with memorable hooks, AI-rewritten mnemonics in your own style, and smart daily pacing that prevents review avalanches. (2) Frustrated when a new chat forgets everything you studied? It builds durable learning memory so your AI tutor knows your weak spots across chats. (3) Keep repeating the same mistakes? Save error causes with one tap, track recurring traps automatically, and drill targeted follow-up questions until they stick."
+    "zh": "把手机里的 AI 变成真正懂你、陪你上岸的私人学习搭子。① 背单词总忘还怕复习雪崩？内置四级、六级、考研、雅思托福与职场 1.1 万全量词库，每词自带精修记忆钩子，背不住可让 AI 按你的脑洞换助记，并根据遗忘规律自动控量防崩溃。② 新开对话 AI 就失忆？它会持续记住你的学习进度与知识盲区，聊得越久越像跟了你半年的私教。③ 错题聊完就沉底？一键记入错题本，反复错的坑自动标重点，随时针对薄弱点出同类题练到彻底改掉。",
+    "en": "Turn your mobile AI into a personal study buddy that truly remembers you. (1) Tired of forgetting words or drowning in overdue reviews? Includes 11,000+ syllabus words—every single one with a refined memory hook—plus AI-rewritten mnemonics in your own style and smart daily pacing that prevents review avalanches. (2) Frustrated when a new chat forgets everything you studied? It builds durable learning memory so your AI tutor knows your weak spots across chats. (3) Keep repeating the same mistakes? Save error causes with one tap, track recurring traps automatically, and drill targeted follow-up questions until they stick."
   },
   "category": "memory",
   "tags": [

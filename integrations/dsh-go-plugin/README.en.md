@@ -13,8 +13,8 @@ Sound familiar?
 ## What it does for you
 
 ### 1. Words that actually stick — without review avalanches
-- **4 built-in packs (2,000 high-frequency words)**: CET-4/6, Grad Exam, IELTS/TOEFL, and Daily & Work. Start with 30 words right away, or add your own terms for any subject.
-- **Memorable hooks for every word**: Every word ships with a root, sound, visual, or contrast hook. Not clicking? Tap **New hook** or save your favorite hooks as style examples so future rewrites match how your brain remembers.
+- **5 full built-in wordbooks (11,000+ words)**: CET-4, CET-6, Grad Exam, IELTS/TOEFL, and Daily & Work. Pick a book and start right away with no batch picking, or add your own terms for any subject.
+- **Memorable hooks for every word**: Every single one of the 11,476 unique words ships with a refined root, sound, visual, or contrast hook. Not clicking? Tap **New hook** or **Ask chat AI**, and save your favorites as style examples so future rewrites match how your brain remembers.
 - **Adaptive pacing that protects your momentum**: Set a comfortable daily time budget (default 15 min) and let the 7-day lookahead balance your workload automatically—slowing down gently or clearing backlog when you are overloaded, then restarting smoothly when the queue clears.
 
 ### 2. Long-term memory across conversations
