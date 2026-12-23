@@ -710,20 +710,19 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
 
   if (!supportsV2Layout(caps)) return legacyMemoryView(en)
 
-  if (store && isMemoryEmpty(store)) {
-    return {
-      v: 2,
-      accent: 'app',
-      type: 'stack',
-      style: { gap: 'M', padding: 'S' },
-      children: [
+  const memoryEmpty = Boolean(store && isMemoryEmpty(store))
+  const allActiveMistakes = store && !memoryEmpty ? store.listMistakes({ status: 'active', limit: 30 }) : []
+  const topMistakes = allActiveMistakes.slice(0, 8)
+  const hasMoreMistakes = allActiveMistakes.length > 8
+  const mistakeTabChildren = memoryEmpty
+    ? [
         {
           type: 'emptyState',
           icon: 'book',
           title: en ? 'Quiet until you need it' : '默认零打扰，随时记错题',
           message: en
-            ? 'Background model calls are off by default. Tap Log error after a question, or turn on auto-archive in Settings below.'
-            : '后台自动调用默认关闭（不偷烧额度）。聊完题点「记错题」即可归档，也能在下面打开自动归档。',
+            ? 'Background model calls are off by default. Tap Log error after a question, or switch to Settings on the top-right.'
+            : '后台自动调用默认关闭（不偷烧额度）。聊完题点「记错题」即可归档，右上角「设置」随时可开。',
           action: {
             label: en ? 'Archive this chat' : '整理刚才聊的题',
             icon: 'sparkle',
@@ -732,111 +731,101 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
         },
         {
           type: 'collapsible',
-          label: en ? 'Settings (study mode & auto-archive)' : '设置（学习模式 / 备份 / 反馈）',
-          expanded: false,
-          children: [buildSettingsForm(en), buildBackupCard(en, canPick), buildFeedbackCard(en)],
-        },
-        {
-          type: 'collapsible',
           label: en ? 'Add one manually?' : '想手动补记一条？',
           expanded: false,
           children: [buildMistakeForm(en)],
         },
-        {
-          type: 'text',
-          text: en ? 'All notes stay local on your phone.' : '记录都存在手机本地，升级插件不丢。',
-          tone: 'muted',
-          style: { size: 'caption', align: 'center' },
-        },
-      ],
-    }
-  }
-
-  const allActiveMistakes = store ? store.listMistakes({ status: 'active', limit: 30 }) : []
-  const topMistakes = allActiveMistakes.slice(0, 8)
-  const hasMoreMistakes = allActiveMistakes.length > 8
-  const mistakeCards = topMistakes.length
-    ? topMistakes.map((m) => {
-        const count = Number(m.count) || 1
-        const cardChildren = [
-          {
-            type: 'text',
-            text: shortText(m.title, 44),
-            style: { size: 'body', weight: 'semibold', maxLines: 2 },
-          },
-          {
-            type: 'text',
-            text: shortText(
-              [m.subject, en ? `${count}x` : `已犯 ${count} 次`].filter(Boolean).join(' · '),
-              60,
-            ),
-            tone: 'muted',
-            style: { size: 'caption' },
-          },
-        ]
-        if (m.detail) {
-          cardChildren.push({
-            type: 'text',
-            text: shortText(m.detail, 120),
-            style: { size: 'caption', maxLines: 3 },
-          })
-        }
-        cardChildren.push({
-          type: 'actions',
-          items: [
-            {
-              label: en ? 'Practice' : '出同类题',
-              icon: 'sparkle',
-              action: { id: 'practice-mistake', args: { id: m.id, title: shortText(m.title, 34) } },
-            },
-            {
-              label: en ? 'Fixed' : '已改掉',
-              icon: 'check',
-              action: { id: 'resolve-mistake', args: { id: m.id } },
-            },
-          ],
-        })
-        const undoItems = []
-        if (count > 1) {
-          undoItems.push({
-            label: en ? 'Mis-tap -1' : '误点 -1',
-            icon: 'history',
-            style: 'plain',
-            action: { id: 'decrement-mistake', args: { id: m.id } },
-          })
-        }
-        undoItems.push({
-          label: en ? 'Delete' : '删除误记',
-          icon: 'delete',
-          style: 'plain',
-          action: { id: 'delete-mistake', args: { id: m.id } },
-        })
-        cardChildren.push({ type: 'actions', items: undoItems })
-        return {
-          type: 'stack',
-          style: { card: 'surface', padding: 'M', gap: 'S' },
-          children: cardChildren,
-        }
-      })
+      ]
     : [
         {
-          type: 'text',
-          text: en ? 'No open mistakes right now. Nice work!' : '目前没有待改错因，继续保持。',
-          tone: 'muted',
-          style: { size: 'caption' },
+          type: 'collapsible',
+          label: en ? 'Add a mistake' : '手动补记一条',
+          expanded: false,
+          children: [buildMistakeForm(en)],
         },
+        ...(topMistakes.length
+          ? topMistakes.map((m) => {
+              const count = Number(m.count) || 1
+              const cardChildren = [
+                {
+                  type: 'text',
+                  text: shortText(m.title, 44),
+                  style: { size: 'body', weight: 'semibold', maxLines: 2 },
+                },
+                {
+                  type: 'text',
+                  text: shortText(
+                    [m.subject, en ? `${count}x` : `已犯 ${count} 次`].filter(Boolean).join(' · '),
+                    60,
+                  ),
+                  tone: 'muted',
+                  style: { size: 'caption' },
+                },
+              ]
+              if (m.detail) {
+                cardChildren.push({
+                  type: 'text',
+                  text: shortText(m.detail, 120),
+                  style: { size: 'caption', maxLines: 3 },
+                })
+              }
+              cardChildren.push({
+                type: 'actions',
+                items: [
+                  {
+                    label: en ? 'Practice' : '出同类题',
+                    icon: 'sparkle',
+                    action: { id: 'practice-mistake', args: { id: m.id, title: shortText(m.title, 34) } },
+                  },
+                  {
+                    label: en ? 'Fixed' : '已改掉',
+                    icon: 'check',
+                    action: { id: 'resolve-mistake', args: { id: m.id } },
+                  },
+                ],
+              })
+              const undoItems = []
+              if (count > 1) {
+                undoItems.push({
+                  label: en ? 'Mis-tap -1' : '误点 -1',
+                  icon: 'history',
+                  style: 'plain',
+                  action: { id: 'decrement-mistake', args: { id: m.id } },
+                })
+              }
+              undoItems.push({
+                label: en ? 'Delete' : '删除误记',
+                icon: 'delete',
+                style: 'plain',
+                action: { id: 'delete-mistake', args: { id: m.id } },
+              })
+              cardChildren.push({ type: 'actions', items: undoItems })
+              return {
+                type: 'stack',
+                style: { card: 'surface', padding: 'M', gap: 'S' },
+                children: cardChildren,
+              }
+            })
+          : [
+              {
+                type: 'text',
+                text: en ? 'No open mistakes right now. Nice work!' : '目前没有待改错因，继续保持。',
+                tone: 'muted',
+                style: { size: 'caption' },
+              },
+            ]),
+        ...(hasMoreMistakes
+          ? [
+              {
+                type: 'text',
+                text: en ? 'More active mistakes (tap to practice)' : '更多待改错因（点一下出同类题）',
+                tone: 'muted',
+                style: { size: 'caption' },
+              },
+              { type: 'list', items: { $: 'data.moreMistakeItems' } },
+            ]
+          : []),
       ]
-  if (hasMoreMistakes) {
-    mistakeCards.push(
-      {
-        type: 'text',
-        text: en ? 'More active mistakes (tap to practice)' : '更多待改错因（点一下出同类题）',
-        tone: 'muted',
-        style: { size: 'caption' },
-      },
-      { type: 'list', items: { $: 'data.moreMistakeItems' } },
-    )
-  }
 
   const rawProfile = store ? store.getLearnerContext() : ''
   const profileSections = parseContextSections(rawProfile)
@@ -890,18 +879,10 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
         items: [
           {
             label: en ? 'Errors' : '错因本',
-            children: [
-              {
-                type: 'collapsible',
-                label: en ? 'Add a mistake' : '手动补记一条',
-                expanded: false,
-                children: [buildMistakeForm(en)],
-              },
-              ...mistakeCards,
-            ],
+            children: mistakeTabChildren,
           },
           {
-            label: en ? 'Profile' : '画像',
+            label: en ? 'Memory' : '记忆',
             children: [
               {
                 type: 'stack',
@@ -915,11 +896,12 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
                   { label: en ? 'Copy' : '复制摘要', icon: 'copy', action: 'copy-summary' },
                 ],
               },
-            ],
-          },
-          {
-            label: en ? 'Notes' : '记录',
-            children: [
+              { type: 'divider', size: 'S' },
+              {
+                type: 'text',
+                text: en ? 'Recent study notes' : '近期学习记录',
+                style: { size: 'body', weight: 'semibold' },
+              },
               { type: 'list', items: { $: 'data.recordItems' } },
               {
                 type: 'collapsible',
@@ -1346,6 +1328,7 @@ function buildAnkiTabChildren(store, en, canPick, uiState) {
   ]
   const copyTsvActions = [
     { label: en ? 'Copy TSV' : '复制 TSV', icon: 'copy', action: 'copy-tsv', style: 'plain' },
+    { label: en ? 'Settings & Bug' : '设置与反馈', icon: 'settings', action: 'open-settings-panel', style: 'plain' },
   ]
 
   const ankiActions = [

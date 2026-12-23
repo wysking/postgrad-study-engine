@@ -1389,6 +1389,7 @@ export function apply(ctx, options = {}) {
         'story-quiz': (_scope, event) => ({
           insert: buildStoryQuizPrompt(store, event?.locale),
         }),
+        'open-settings-panel': () => ({ type: 'open', page: 'panel:study-memory' }),
         'copy-tsv': (_scope, event) => {
           const en = isEnglish(event?.locale)
           const { words } = store.listVocab({ limit: MAX_VOCAB_LIST_LIMIT })

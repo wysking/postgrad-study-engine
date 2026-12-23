@@ -375,13 +375,13 @@ test('reviewer consolidates memory, distills mistake, and rewrites single/batch 
   }
 })
 
-test('plugin 0.5.2 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbooks with 100% hooks, opt-in background tasks, per-chat toggle, search/paging, backup/restore, and feedback', async () => {
+test('plugin 0.5.3 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbooks with 100% hooks, opt-in background tasks, per-chat toggle, search/paging, backup/restore, and feedback', async () => {
   ensureToolsStub()
   const mod = await import(pathToFileURL(join(PLUGIN_ROOT, 'lib/index.mjs')).href)
   assert.equal(mod.inject.includes('dshGo'), false)
 
   const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.5.2')
+  assert.equal(pkg.version, '0.5.3')
   assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:anki-vocab')
   assert.equal(pkg.dshGo.contributes['session.actions'][0].id, 'toggle-study-mode')
 
@@ -469,17 +469,25 @@ test('plugin 0.5.2 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
       tsvExportDirs: [dir],
     })
 
-    // 0. Empty study-memory screen has emptyState + 2 collapsed sections (Settings & manual form).
+    // 0. Empty study-memory screen uses the unified 3-tab layout with Settings pinned top-right.
     const emptyStore = createStudyStore({ rootDir: dir })
     assert.equal(emptyStore.getSettings().auto_archive, false)
     assert.equal(emptyStore.getSettings().auto_consolidate, false)
     const memEmptyView = memoryPanelView(emptyStore, {}, { locale: 'zh-CN', features: ['files'] })
-    assert.equal(memEmptyView.children[0].type, 'emptyState')
-    assert.equal(memEmptyView.children[0].action.action, 'archive-now')
-    assert.equal(memEmptyView.children[1].type, 'collapsible')
-    assert.equal(memEmptyView.children[1].expanded, false)
-    assert.equal(memEmptyView.children[2].type, 'collapsible')
-    assert.equal(memEmptyView.children[2].expanded, false)
+    const emptyTabs = memEmptyView.children[1]
+    assert.equal(emptyTabs.type, 'tabs')
+    assert.deepEqual(emptyTabs.items.map((it) => it.label), ['错因本', '记忆', '设置'])
+    assert.equal(emptyTabs.items[0].children[0].type, 'emptyState')
+    assert.equal(emptyTabs.items[0].children[0].action.action, 'archive-now')
+    const emptySettingsJson = JSON.stringify(emptyTabs.items[2])
+    assert.equal(emptySettingsJson.includes('save-settings'), true)
+    assert.equal(emptySettingsJson.includes('backup-data'), true)
+    assert.equal(emptySettingsJson.includes('submit-feedback-github'), true)
+    assert.equal(emptySettingsJson.includes('"collapsible"'), false)
+    assert.deepEqual(panels.get('anki-vocab').actions['open-settings-panel']({}, { locale: 'zh-CN' }), {
+      type: 'open',
+      page: 'panel:study-memory',
+    })
 
     // 1. Blank chat log-mistake opens native form directly.
     const blankRes = actions.get('log-mistake')({ sessionId: 'chat-empty' }, { locale: 'zh-CN' })
@@ -720,11 +728,13 @@ test('plugin 0.5.2 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
       dayKey: '2026-12-23',
     })
     const memFullView = memoryPanelView(store, {}, { locale: 'zh-CN', features: ['files'] })
+    assert.deepEqual(memFullView.children[1].items.map((it) => it.label), ['错因本', '记忆', '设置'])
     const profileTabJson = JSON.stringify(memFullView.children[1].items[1])
     assert.equal(profileTabJson.includes('最近在学什么'), true)
     assert.equal(profileTabJson.includes('最常踩的错因'), true)
     assert.equal(profileTabJson.includes('…'), false)
     assert.equal(profileTabJson.includes('概率题分母需要再确认。'), true)
+    assert.equal(profileTabJson.includes('data.recordItems'), true)
 
     // Mis-tap mistake decrement / delete & record delete
     const mist1 = store.addOrBumpMistake({ title: '手滑错因测试', detail: '误点了两次' }).mistake
@@ -752,7 +762,7 @@ test('plugin 0.5.2 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
     assert.equal(fbGit[0].type, 'copy')
     assert.equal(fbGit[1].type, 'link')
     assert.match(fbGit[1].url, /^https:\/\/github\.com\/wysking\/postgrad-study-engine\/issues\/new\?/)
-    assert.equal(fbGit[0].text.includes('dsh-go-study v0.5.2'), true)
+    assert.equal(fbGit[0].text.includes('dsh-go-study v0.5.3'), true)
     assert.equal(fbGit[0].text.includes('概率题分母需要再确认'), false)
 
     const fbCopyChannel = panels.get('study-memory').actions['submit-feedback-github'](
@@ -765,7 +775,7 @@ test('plugin 0.5.2 supports MPC v3.1 pacing, FSRS flashcards, full ECDICT wordbo
     assert.equal(fbCopyChannel.some((e) => e.type === 'link'), false)
     assert.equal(fbCopyChannel[0].type, 'copy')
     assert.equal(fbCopyChannel[0].text.includes('某个词释义漏了一个常用义项'), true)
-    assert.equal(fbCopyChannel[0].text.includes('dsh-go-study v0.5.2'), true)
+    assert.equal(fbCopyChannel[0].text.includes('dsh-go-study v0.5.3'), true)
 
     const fbCopy = panels.get('study-memory').actions['copy-feedback'](
       {},
