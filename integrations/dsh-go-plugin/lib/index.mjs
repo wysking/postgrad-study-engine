@@ -27,6 +27,7 @@ import {
   rewriteFlaggedMnemonics,
   rewriteSingleMnemonic,
 } from './reviewer.mjs'
+import { validateMistakeCandidate } from './sanitizer.mjs'
 import { createStudyStore } from './store.mjs'
 import { registerStudyTools } from './tools.mjs'
 import {
@@ -289,6 +290,16 @@ export function apply(ctx, options = {}) {
   }
 
   const vocabUiStates = new Map()
+  const memoryUiStates = new Map()
+  const getMemoryUi = (scope) => {
+    const key = scope?.sessionId || '_default'
+    let state = memoryUiStates.get(key)
+    if (!state) {
+      state = { pendingDeleteMistakeId: '', pendingDeleteRecordId: '' }
+      memoryUiStates.set(key, state)
+    }
+    return state
+  }
   const toastCooldownMs = Number.isFinite(options.toastCooldownMs) ? Math.max(0, options.toastCooldownMs) : DEFAULT_TOAST_COOLDOWN_MS
   const nowMsFn = typeof options.nowMs === 'function' ? options.nowMs : () => Date.now()
   const lastToastAtMs = new Map()
@@ -322,6 +333,7 @@ export function apply(ctx, options = {}) {
         searchFilter: 'all',
         page: 1,
         ankiHint: '',
+        pendingDeleteWord: '',
       }
       vocabUiStates.set(key, state)
     }
@@ -488,29 +500,76 @@ export function apply(ctx, options = {}) {
       return {
         pending: { label: en ? 'Logging error…' : '正在提炼错因…', timeoutMs: 45_000 },
         result: async (signal) => {
-          const extracted = await extractMistakeFromDialogue(dialogue.turns, ctx, { signal })
-          const { mistake, bumped } = store.addOrBumpMistake({
-            title: extracted.title,
-            detail: extracted.detail,
-            subject: extracted.subject,
-          })
-          if (extracted.summary) {
-            store.addRecord(
-              {
-                summary: extracted.summary,
-                subject_label: extracted.subject || undefined,
-                topic: mistake.title,
-                source_ref: 'quick-log',
-              },
-              { dedupeByHash: true },
-            )
+          const existingMistakes = store.listMistakes({ status: 'all', limit: 15 })
+          const extracted = await extractMistakeFromDialogue(dialogue.turns, ctx, { signal, existingMistakes })
+          if (extracted.status !== 'ok') {
+            return { toast: shortText(extracted.reason || (en ? 'No clear mistake found' : '没检测到明确错因，未写入'), 40) }
           }
-          const toastText = en
-            ? shortText(bumped ? `Logged (${mistake.count}x): ${mistake.title}` : `Logged: ${mistake.title}`, 40)
-            : shortText(bumped ? `再记错因(${mistake.count}次)：${mistake.title}` : `已记下错因：${mistake.title}`, 40)
+          if (extracted.handoff) {
+            store.saveHandoff(extracted.handoff)
+          }
+          let toastText = ''
+          if (extracted.matched_mistake_id && (extracted.outcome === 'independent_pass' || extracted.outcome === 'assisted_pass')) {
+            const rev = store.recordMistakeOutcome(extracted.matched_mistake_id, extracted.outcome, {
+              note: extracted.summary || extracted.title,
+              locale: event?.locale,
+            })
+            if (rev) {
+              toastText = en
+                ? shortText(
+                    rev.outcome === 'independent_pass'
+                      ? `Passed! Next in ${rev.intervalLabel}`
+                      : 'Hinted pass; recheck tomorrow',
+                    40,
+                  )
+                : shortText(
+                    rev.outcome === 'independent_pass'
+                      ? `独立通过！下次 ${rev.intervalLabel}后复测`
+                      : '看提示通过，次日再确认',
+                    40,
+                  )
+            }
+          } else {
+            const res = store.addOrBumpMistake({
+              title: extracted.title,
+              detail: extracted.detail,
+              subject: extracted.subject,
+              category: extracted.category,
+              first_divergence: extracted.first_divergence,
+              check_cue: extracted.check_cue,
+              matchedMistakeId: extracted.matched_mistake_id,
+              allowSkip: true,
+            })
+            if (res.skipped || !res.mistake) {
+              return { toast: shortText(res.reason || (en ? 'Skipped non-mistake note' : '这段内容不像错因，未写入'), 40) }
+            }
+            const { mistake, bumped, relapsed } = res
+            if (extracted.summary) {
+              store.addRecord(
+                {
+                  summary: extracted.summary,
+                  subject_label: extracted.subject || undefined,
+                  topic: mistake.title,
+                  source_ref: 'quick-log',
+                },
+                { dedupeByHash: true },
+              )
+            }
+            toastText = en
+              ? shortText(bumped ? `Merged (${mistake.count}x): ${mistake.title}` : `Logged: ${mistake.title}`, 40)
+              : shortText(
+                  bumped
+                    ? relapsed
+                      ? `复发(${mistake.count}次)已回流：${mistake.title}`
+                      : `已归并(${mistake.count}次)：${mistake.title}`
+                    : `已记下错因：${mistake.title}`,
+                  40,
+                )
+          }
+          const memUi = getMemoryUi(scope)
           return [
-            { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale, scope) },
-            { type: 'toast', text: toastText },
+            { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale, scope, memUi) },
+            { type: 'toast', text: toastText || (en ? 'Updated mistake book' : '错因本已更新') },
           ]
         },
       }
@@ -529,26 +588,36 @@ export function apply(ctx, options = {}) {
       const en = isEnglish(event?.locale)
       const snippet = clipMessageSnippet(scope?.message)
       if (!snippet) return { toast: en ? 'No message text to save' : '没有可保存的文字内容' }
-      const title = firstLineTitle(snippet, en ? 'Mistake note' : '待梳理错因')
-      const { mistake, bumped } = store.addOrBumpMistake({
-        title,
-        detail: snippet.slice(0, 400),
+      const title = firstLineTitle(snippet, '')
+      const checked = validateMistakeCandidate({ title, detail: snippet.slice(0, 400) })
+      if (!checked.ok) {
+        return { toast: shortText(en ? 'Not a valid mistake note' : checked.reason, 40) }
+      }
+      const res = store.addOrBumpMistake({
+        title: checked.cleaned.title,
+        detail: checked.cleaned.detail,
+        category: checked.cleaned.category,
+        allowSkip: true,
       })
+      if (res.skipped || !res.mistake) {
+        return { toast: en ? 'Not a valid mistake note' : '这段内容不像错因，未写入' }
+      }
+      const { mistake, bumped } = res
       return {
         toast: en
           ? bumped
             ? `Logged again (${mistake.count}x)`
             : 'Saved to mistake book'
           : bumped
-            ? `已累加错因（${mistake.count} 次）`
+            ? `已归并错因（${mistake.count} 次）`
             : '已记入错因本',
       }
     })
 
     // Panel 1: Study memory, errors & settings.
     sctx.dshGo.panel('study-memory', {
-      view: (scope, caps) => memoryPanelView(store, scope, caps),
-      data: (scope, emit, caps) => watch(() => emit(memoryPanelData(store, caps?.locale, scope))),
+      view: (scope, caps) => memoryPanelView(store, scope, caps, getMemoryUi(scope)),
+      data: (scope, emit, caps) => watch(() => emit(memoryPanelData(store, caps?.locale, scope, getMemoryUi(scope)))),
       actions: {
         'save-settings': (scope, event) => {
           const en = isEnglish(event?.locale)
@@ -621,16 +690,20 @@ export function apply(ctx, options = {}) {
           const subject = String(values['data.mistakeForm.subject'] || '').trim()
           const detail = String(values['data.mistakeForm.detail'] || '').trim()
           if (!title) return { toast: en ? 'Enter a mistake cause first' : '先写一句错因再保存' }
-          const { mistake, bumped } = store.addOrBumpMistake({ title, subject, detail })
+          const res = store.addOrBumpMistake({ title, subject, detail, allowSkip: true })
+          if (res.skipped || !res.mistake) {
+            return { toast: shortText(en ? 'Please enter a concrete mistake' : res.reason, 40) }
+          }
+          const { mistake, bumped } = res
           return withToast(
             'study-memory',
             [{ type: 'refresh', id: 'study-memory' }],
             en
               ? bumped
-                ? `Logged (${mistake.count}x)`
+                ? `Merged (${mistake.count}x)`
                 : `Saved: ${mistake.title}`
               : bumped
-                ? `已累加（${mistake.count} 次）：${mistake.title}`
+                ? `已归并（${mistake.count} 次）：${mistake.title}`
                 : `已记下：${mistake.title}`,
           )
         },
@@ -678,20 +751,25 @@ export function apply(ctx, options = {}) {
               : `针对我常犯的错因「${title}」，出 1 道同类练习题考考我。先别给答案，等我做完再帮我查错。`,
           }
         },
-        'resolve-mistake': (_scope, event) => {
+        'resolve-mistake': (scope, event) => {
           const id = String(event?.value?.id || '')
           const en = isEnglish(event?.locale)
-          const updated = id ? store.resolveMistake(id, true) : null
+          const memUi = getMemoryUi(scope)
+          if (memUi.pendingDeleteMistakeId === id) memUi.pendingDeleteMistakeId = ''
+          const updated = id ? store.resolveMistake(id, true, { locale: event?.locale }) : null
           if (!updated) return { toast: en ? 'Mistake not found' : '未找到这条错因' }
+          const label = updated.intervalLabel || (en ? '2d' : '2天')
           return withToast(
             'study-memory',
             [{ type: 'refresh', id: 'study-memory' }],
-            en ? 'Marked fixed' : '已标为改掉，继续保持',
+            en ? `Tracking · retest in ${label}` : shortText(`已转入巩固复测（${label}后抽测）`, 40),
           )
         },
-        'decrement-mistake': (_scope, event) => {
+        'decrement-mistake': (scope, event) => {
           const id = String(event?.value?.id || '')
           const en = isEnglish(event?.locale)
+          const memUi = getMemoryUi(scope)
+          memUi.pendingDeleteMistakeId = ''
           const res = id ? store.decrementMistake(id) : null
           if (!res) return { toast: en ? 'Mistake not found' : '未找到这条错因' }
           return withToast(
@@ -706,9 +784,22 @@ export function apply(ctx, options = {}) {
                 : `已减 1 次（剩余 ${res.mistake.count} 次）`,
           )
         },
-        'delete-mistake': (_scope, event) => {
+        'request-delete-mistake': (scope, event) => {
+          const id = String(event?.value?.id || '')
+          const memUi = getMemoryUi(scope)
+          memUi.pendingDeleteMistakeId = id
+          return [{ type: 'refresh', id: 'study-memory' }]
+        },
+        'cancel-delete-mistake': (scope) => {
+          const memUi = getMemoryUi(scope)
+          memUi.pendingDeleteMistakeId = ''
+          return [{ type: 'refresh', id: 'study-memory' }]
+        },
+        'confirm-delete-mistake': (scope, event) => {
           const id = String(event?.value?.id || '')
           const en = isEnglish(event?.locale)
+          const memUi = getMemoryUi(scope)
+          memUi.pendingDeleteMistakeId = ''
           const ok = id ? store.deleteMistake(id) : false
           if (!ok) return { toast: en ? 'Mistake not found' : '未找到这条错因' }
           return withToast(
@@ -717,14 +808,53 @@ export function apply(ctx, options = {}) {
             en ? 'Deleted mistake entry' : '已删除误记错因',
           )
         },
+        'delete-mistake': (scope, event) => {
+          const id = String(event?.value?.id || '')
+          const en = isEnglish(event?.locale)
+          const memUi = getMemoryUi(scope)
+          memUi.pendingDeleteMistakeId = ''
+          const ok = id ? store.deleteMistake(id) : false
+          if (!ok) return { toast: en ? 'Mistake not found' : '未找到这条错因' }
+          return withToast(
+            'study-memory',
+            [{ type: 'refresh', id: 'study-memory' }],
+            en ? 'Deleted mistake entry' : '已删除误记错因',
+          )
+        },
+        'request-delete-record': (scope, event) => {
+          const id = String(event?.value?.id || '')
+          const memUi = getMemoryUi(scope)
+          memUi.pendingDeleteRecordId = id
+          return [{ type: 'refresh', id: 'study-memory' }]
+        },
+        'cancel-delete-record': (scope) => {
+          const memUi = getMemoryUi(scope)
+          memUi.pendingDeleteRecordId = ''
+          return [{ type: 'refresh', id: 'study-memory' }]
+        },
+        'confirm-delete-record': (scope, event) => {
+          const id = String(event?.value?.id || '')
+          const en = isEnglish(event?.locale)
+          const memUi = getMemoryUi(scope)
+          memUi.pendingDeleteRecordId = ''
+          const ok = id ? store.deleteRecord(id) : false
+          if (!ok) return { toast: en ? 'Note not found' : '未找到这条记录' }
+          return withToast(
+            'study-memory',
+            [{ type: 'refresh', id: 'study-memory' }],
+            en ? 'Deleted note' : '已删除这条记录',
+          )
+        },
         'delete-record': (scope, event) => {
           const id = String(event?.value?.id || '')
           const en = isEnglish(event?.locale)
+          const memUi = getMemoryUi(scope)
+          memUi.pendingDeleteRecordId = ''
           const ok = id ? store.deleteRecord(id) : false
           if (!ok) return { toast: en ? 'Note not found' : '未找到这条记录' }
           const update = isMemoryEmpty(store)
             ? { type: 'refresh', id: 'study-memory' }
-            : { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale, scope) }
+            : { type: 'patch', id: 'study-memory', data: memoryPanelData(store, event?.locale, scope, memUi) }
           return withToast('study-memory', [update], en ? 'Deleted note' : '已删除这条记录')
         },
         'backup-data': (_scope, event) => {
@@ -1035,9 +1165,39 @@ export function apply(ctx, options = {}) {
               : `已保存：每日 ${next.daily_new_limit} 新词 · 保留率 ${Math.round(next.fsrs_retention * 100)}%`
           return withToast('anki-vocab', [{ type: 'refresh', id: 'anki-vocab' }], toastText)
         },
+        'request-delete-word': (scope, event) => {
+          const ui = getVocabUi(scope)
+          const current = store.getFlashcardQueue({ preferredWord: ui.currentWord, locale: event?.locale }).current
+          if (!current) return undefined
+          ui.pendingDeleteWord = current.word
+          return [{ type: 'refresh', id: 'anki-vocab' }]
+        },
+        'cancel-delete-word': (scope) => {
+          const ui = getVocabUi(scope)
+          ui.pendingDeleteWord = ''
+          return [{ type: 'refresh', id: 'anki-vocab' }]
+        },
+        'confirm-delete-word': (scope, event) => {
+          const en = isEnglish(event?.locale)
+          const ui = getVocabUi(scope)
+          const target = ui.pendingDeleteWord || ui.currentWord
+          ui.pendingDeleteWord = ''
+          const current = store.getFlashcardQueue({ preferredWord: target, locale: event?.locale }).current
+          if (!current) return { toast: en ? 'No word to delete' : '没有可删除的词' }
+          store.deleteWord(current.word)
+          const next = store.getFlashcardQueue({ locale: event?.locale }).current
+          ui.currentWord = next?.word || ''
+          ui.revealed = false
+          return withToast(
+            'anki-vocab',
+            [{ type: 'refresh', id: 'anki-vocab' }],
+            en ? `Deleted ${current.word}` : `已删除：${current.word}`,
+          )
+        },
         'delete-word': (scope, event) => {
           const en = isEnglish(event?.locale)
           const ui = getVocabUi(scope)
+          ui.pendingDeleteWord = ''
           const current = store.getFlashcardQueue({ preferredWord: ui.currentWord, locale: event?.locale }).current
           if (!current) return { toast: en ? 'No word to delete' : '没有可删除的词' }
           store.deleteWord(current.word)
@@ -1048,6 +1208,16 @@ export function apply(ctx, options = {}) {
             'anki-vocab',
             [{ type: 'refresh', id: 'anki-vocab' }],
             en ? `Deleted ${current.word}` : `已删除：${current.word}`,
+          )
+        },
+        'clear-all-flags': (scope, event) => {
+          const en = isEnglish(event?.locale)
+          const ui = getVocabUi(scope)
+          const cleared = typeof store.clearAllFlags === 'function' ? store.clearAllFlags() : 0
+          return withToast(
+            'anki-vocab',
+            [{ type: 'patch', id: 'anki-vocab', data: vocabPanelData(store, event?.locale, ui) }],
+            en ? `Cleared ${cleared} flag(s)` : `已清空 ${cleared} 个红旗`,
           )
         },
         'reset-word-progress': (scope, event) => {

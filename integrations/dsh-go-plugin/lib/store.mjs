@@ -12,6 +12,7 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -26,10 +27,31 @@ import {
   formatAdaptiveBadge,
   formatAdaptiveReason,
 } from './adaptive.mjs'
+import {
+  computeBetaRisk,
+  findSimilarMistake,
+  fitUserHalfLife,
+  isMistakeDueForRetest,
+  markMistakeSelfFixed,
+  mistakeRetrievabilityPct,
+  normalizeMistakeEntry,
+  recordMistakeOutcome as applyMistakeOutcome,
+} from './mistake-srs.mjs'
+import {
+  cleanExistingMistakes,
+  stripSystemNoise,
+  validateMistakeCandidate,
+} from './sanitizer.mjs'
 import { createInitialSrs, normalizeRating, previewIntervals, retrievability, scheduleReview } from './srs.mjs'
 
 export const CLIENT_ID = 'dsh-go-study'
 export const SCHEMA_VERSION = '1.0'
+export const BACKUP_SCHEMA_VERSION = '2.0'
+export const MISTAKE_SCHEMA_VERSION = '2.0'
+export const MAX_AUTO_BACKUPS = 5
+export const MAX_HANDOFF_ITEMS = 5
+export const MAX_MNEMONIC_HISTORY = 3
+export const AUTO_BACKUP_WRITE_THRESHOLD = 15
 export const MAX_SUMMARY_CHARS = 12_000
 export const MAX_MISTAKE_TITLE_CHARS = 80
 export const MAX_MISTAKE_DETAIL_CHARS = 1_500
@@ -315,11 +337,15 @@ export function createStudyStore(options = {}) {
     mistakes: join(rootDir, 'state', 'mistakes.json'),
     vocab: join(rootDir, 'state', 'vocab.json'),
     vocabStats: join(rootDir, 'state', 'vocab_stats.json'),
+    handoff: join(rootDir, 'state', 'handoff.json'),
     cursor: join(rootDir, 'state', 'review_cursor.json'),
     settings: join(rootDir, 'state', 'settings.json'),
     context: join(rootDir, 'analysis', 'learner_context.md'),
     dailyDir: join(rootDir, 'analysis', 'daily'),
+    backupsDir: join(rootDir, 'backups'),
   }
+  let writesSinceBackup = 0
+  let inBackupOrHeal = false
 
   const DEFAULT_SETTINGS = {
     schema_version: SCHEMA_VERSION,
@@ -436,23 +462,237 @@ export function createStudyStore(options = {}) {
       join(rootDir, 'records'),
       join(rootDir, 'state'),
       join(rootDir, 'analysis', 'daily'),
+      paths.backupsDir,
     ]) {
       mkdirSync(dir, { recursive: true })
     }
   }
 
+  function listBackupFiles() {
+    if (!existsSync(paths.backupsDir)) return []
+    try {
+      return readdirSync(paths.backupsDir)
+        .filter((f) => f.endsWith('.json'))
+        .sort()
+        .reverse()
+    } catch {
+      return []
+    }
+  }
+
+  function readLatestHealthyBackup(sectionKey) {
+    const files = listBackupFiles()
+    for (const name of files) {
+      const fullPath = join(paths.backupsDir, name)
+      try {
+        const parsed = JSON.parse(readFileSync(fullPath, 'utf8'))
+        if (isPlainObject(parsed) && parsed[sectionKey] !== undefined && parsed[sectionKey] !== null) {
+          return parsed
+        }
+      } catch {
+        // 跳过损坏的备份继续向前找
+      }
+    }
+    return null
+  }
+
+  function readJsonWithSelfHeal(filePath, fallback, sectionKey) {
+    if (!existsSync(filePath)) return fallback
+    try {
+      const raw = readFileSync(filePath, 'utf8')
+      if (!raw.trim()) throw new Error('empty json')
+      return JSON.parse(raw)
+    } catch {
+      if (!inBackupOrHeal && sectionKey) {
+        inBackupOrHeal = true
+        try {
+          const snap = readLatestHealthyBackup(sectionKey)
+          if (snap) {
+            let recovered = null
+            if (sectionKey === 'mistakes' && Array.isArray(snap.mistakes)) {
+              recovered = { schema_version: MISTAKE_SCHEMA_VERSION, items: snap.mistakes }
+            } else if (sectionKey === 'handoffs' && Array.isArray(snap.handoffs)) {
+              recovered = { schema_version: BACKUP_SCHEMA_VERSION, items: snap.handoffs }
+            } else if (sectionKey === 'vocab' && isPlainObject(snap.vocab)) {
+              recovered = snap.vocab
+            } else if (sectionKey === 'vocab_stats' && isPlainObject(snap.vocab_stats)) {
+              recovered = snap.vocab_stats
+            } else if (sectionKey === 'settings' && isPlainObject(snap.settings)) {
+              recovered = snap.settings
+            }
+            if (recovered) {
+              try {
+                writeJsonAtomic(filePath, recovered)
+              } catch {
+                // 自愈写回失败时至少返回内存恢复数据
+              }
+              return recovered
+            }
+          }
+        } finally {
+          inBackupOrHeal = false
+        }
+      }
+      return fallback
+    }
+  }
+
+  function maybeWriteAutoBackup({ tag = 'auto', force = false, rawMistakesOverride = undefined } = {}) {
+    if (inBackupOrHeal) return null
+    try {
+      ensureLayout()
+      if (tag === 'pre-migration-v1') {
+        const migPath = join(paths.backupsDir, 'pre-migration-v1.json')
+        if (existsSync(migPath) && !force) return null
+        inBackupOrHeal = true
+        const snap = {
+          format: 'dsh-go-study-backup',
+          schema_version: SCHEMA_VERSION,
+          reason: 'pre-migration-v1',
+          exported_at: nowFn().toISOString(),
+          settings: readJsonSafe(paths.settings, DEFAULT_SETTINGS),
+          context: getLearnerContext(),
+          cursor: loadCursorState(),
+          records: readJsonlRecords(paths.records),
+          mistakes: rawMistakesOverride !== undefined
+            ? rawMistakesOverride
+            : (readJsonSafe(paths.mistakes, { items: [] })?.items || []),
+          vocab: loadVocabState(),
+          vocab_stats: loadVocabStatsState(),
+          handoffs: readJsonSafe(paths.handoff, { items: [] })?.items || [],
+        }
+        writeJsonAtomic(migPath, snap)
+        return migPath
+      }
+
+      writesSinceBackup += 1
+      const today = studyDayKey(nowFn())
+      const autoName = `auto-${today}.json`
+      const autoPath = join(paths.backupsDir, autoName)
+      const shouldWrite = force || !existsSync(autoPath) || writesSinceBackup >= AUTO_BACKUP_WRITE_THRESHOLD
+      if (!shouldWrite) return null
+
+      inBackupOrHeal = true
+      const snap = exportFullBackup()
+      writeJsonAtomic(autoPath, snap)
+      writesSinceBackup = 0
+
+      // 滚动保留最新 MAX_AUTO_BACKUPS 份 auto-*.json
+      const autos = listBackupFiles().filter((f) => f.startsWith('auto-') && f.endsWith('.json'))
+      for (const stale of autos.slice(MAX_AUTO_BACKUPS)) {
+        try {
+          rmSync(join(paths.backupsDir, stale), { force: true })
+        } catch {
+          // 忽略Windows文件锁清理失败
+        }
+      }
+      return autoPath
+    } catch {
+      return null
+    } finally {
+      inBackupOrHeal = false
+    }
+  }
+
   function loadMistakeState() {
-    const data = readJsonSafe(paths.mistakes, { schema_version: SCHEMA_VERSION, items: [] })
-    return Array.isArray(data?.items) ? data : { schema_version: SCHEMA_VERSION, items: [] }
+    const data = readJsonWithSelfHeal(
+      paths.mistakes,
+      { schema_version: MISTAKE_SCHEMA_VERSION, items: [] },
+      'mistakes',
+    )
+    const rawItems = Array.isArray(data?.items) ? data.items : []
+    const needsMigration =
+      data?.schema_version !== MISTAKE_SCHEMA_VERSION ||
+      rawItems.some((it) => !it || typeof it.half_life_days !== 'number' || it.status === 'resolved')
+
+    if (!needsMigration) {
+      return { schema_version: MISTAKE_SCHEMA_VERSION, items: rawItems }
+    }
+
+    const nowMs = nowFn().getTime()
+    // 迁移前自动留底一份未改动快照（仅首次）
+    if (existsSync(paths.mistakes) && rawItems.length > 0 && !inBackupOrHeal) {
+      maybeWriteAutoBackup({ tag: 'pre-migration-v1', rawMistakesOverride: rawItems })
+    }
+    const { cleaned, removedCount } = cleanExistingMistakes(rawItems)
+    const normalized = cleaned.map((it) => normalizeMistakeEntry(it, nowMs))
+    const migrated = { schema_version: MISTAKE_SCHEMA_VERSION, items: normalized }
+    if (existsSync(paths.mistakes) && (removedCount > 0 || data?.schema_version !== MISTAKE_SCHEMA_VERSION)) {
+      try {
+        writeJsonAtomic(paths.mistakes, migrated)
+      } catch {
+        // 只读场景下仅返回内存迁移视图
+      }
+    }
+    return migrated
+  }
+
+  function loadHandoffState() {
+    const data = readJsonWithSelfHeal(
+      paths.handoff,
+      { schema_version: BACKUP_SCHEMA_VERSION, items: [] },
+      'handoffs',
+    )
+    return {
+      schema_version: BACKUP_SCHEMA_VERSION,
+      items: Array.isArray(data?.items) ? data.items : [],
+    }
+  }
+
+  function saveHandoff(input = {}) {
+    ensureLayout()
+    rejectTranscriptFields(input)
+    const topic = clipText(stripSystemNoise(input.topic || input.name || ''), 80) || '学习进度衔接'
+    const subject = clipText(stripSystemNoise(input.subject || ''), 40)
+    const stuckAt = clipText(stripSystemNoise(input.stuck_at ?? input.stuckAt ?? ''), 240)
+    const breakthrough = clipText(stripSystemNoise(input.breakthrough ?? ''), 240)
+    const nextStep = clipText(stripSystemNoise(input.next_step ?? input.nextStep ?? ''), 200)
+    if (!stuckAt && !breakthrough) {
+      return { skipped: true, reason: '卡点与打通方式不能同时为空', handoff: null }
+    }
+    const nowIso = nowFn().toISOString()
+    const matchKey = normalizeMatchKey(topic)
+    const state = loadHandoffState()
+    const existingIdx = state.items.findIndex((it) => normalizeMatchKey(it.topic) === matchKey)
+    const entry = {
+      id: existingIdx >= 0 ? state.items[existingIdx].id : `ho-${randomUUID().slice(0, 8)}`,
+      topic,
+      subject,
+      stuck_at: stuckAt,
+      breakthrough,
+      next_step: nextStep,
+      updated_at: nowIso,
+    }
+    if (existingIdx >= 0) {
+      state.items.splice(existingIdx, 1)
+    }
+    state.items.unshift(entry)
+    state.items = state.items.slice(0, MAX_HANDOFF_ITEMS)
+    writeJsonAtomic(paths.handoff, state)
+    maybeWriteAutoBackup({ tag: 'auto' })
+    notify()
+    return { skipped: false, handoff: entry }
+  }
+
+  function listHandoffs(limit = 3) {
+    const items = loadHandoffState().items
+      .slice()
+      .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+    const cap = Number.isInteger(limit) && limit > 0 ? limit : items.length
+    return items.slice(0, cap)
   }
 
   function loadVocabState() {
-    const data = readJsonSafe(paths.vocab, {
-      schema_version: SCHEMA_VERSION,
-      words: [],
-      anki_summary: null,
-      anki_source: null,
-    })
+    const data = readJsonWithSelfHeal(
+      paths.vocab,
+      {
+        schema_version: SCHEMA_VERSION,
+        words: [],
+        anki_summary: null,
+        anki_source: null,
+      },
+      'vocab',
+    )
     return {
       schema_version: SCHEMA_VERSION,
       words: Array.isArray(data?.words) ? data.words : [],
@@ -462,13 +702,17 @@ export function createStudyStore(options = {}) {
   }
 
   function loadVocabStatsState() {
-    const data = readJsonSafe(paths.vocabStats, {
-      schema_version: SCHEMA_VERSION,
-      days: {},
-      extra_new_quota: null,
-      last_undo: null,
-      adaptive_plan: null,
-    })
+    const data = readJsonWithSelfHeal(
+      paths.vocabStats,
+      {
+        schema_version: SCHEMA_VERSION,
+        days: {},
+        extra_new_quota: null,
+        last_undo: null,
+        adaptive_plan: null,
+      },
+      'vocab_stats',
+    )
     const days = {}
     if (isPlainObject(data?.days)) {
       for (const [key, val] of Object.entries(data.days)) {
@@ -810,53 +1054,126 @@ export function createStudyStore(options = {}) {
   function addOrBumpMistake(input = {}) {
     ensureLayout()
     rejectTranscriptFields(input)
-    const title = clipText(input.title, MAX_MISTAKE_TITLE_CHARS)
-    if (!title) throw new Error('错因标题不能为空')
-    const detail = clipText(input.detail || '', MAX_MISTAKE_DETAIL_CHARS)
-    const subject = clipText(input.subject || '', 40)
-    const nowIso = nowFn().toISOString()
-    const matchKey = normalizeMatchKey(title)
+    const rawTitle = typeof input.title === 'string' ? input.title.trim() : ''
+    if (!rawTitle) {
+      if (input.allowSkip) return { skipped: true, reason: '错因标题不能为空', mistake: null, bumped: false }
+      throw new Error('错因标题不能为空')
+    }
+    const checked = validateMistakeCandidate(input)
+    if (!checked.ok) {
+      if (input.allowSkip) return { skipped: true, reason: checked.reason, mistake: null, bumped: false }
+      throw new Error(checked.reason)
+    }
+    const { title, detail, subject, category, first_divergence, check_cue, episodeNote } = checked.cleaned
+    const nowDate = nowFn()
+    const nowMs = nowDate.getTime()
+    const nowIso = nowDate.toISOString()
 
     const state = loadMistakeState()
-    const existing = state.items.find(
-      (item) => item.status === 'active' && normalizeMatchKey(item.title) === matchKey,
-    )
+    const existing = findSimilarMistake(state.items, {
+      title,
+      subject,
+      matchedMistakeId: input.matchedMistakeId ?? input.matched_mistake_id,
+    })
     if (existing) {
-      existing.count = (Number(existing.count) || 1) + 1
-      existing.updated_at = nowIso
+      const outcomeRes = applyMistakeOutcome(existing, 'fail', state.items, nowMs, {
+        note: episodeNote || first_divergence || detail || title,
+        targetRetention: loadSettingsState().fsrs_retention,
+      })
       if (detail) existing.detail = detail
       if (subject && !existing.subject) existing.subject = subject
+      if (category && !existing.category) existing.category = category
+      if (first_divergence) existing.first_divergence = first_divergence
+      if (check_cue) existing.check_cue = check_cue
       writeJsonAtomic(paths.mistakes, state)
+      maybeWriteAutoBackup({ tag: 'auto' })
       notify()
-      return { mistake: existing, bumped: true }
+      return { mistake: outcomeRes.mistake, bumped: true, skipped: false, relapsed: existing.relapse_count > 0 }
     }
 
-    const mistake = {
-      id: `err-${randomUUID().slice(0, 8)}`,
-      title,
-      detail,
-      subject,
-      count: 1,
-      status: 'active',
-      created_at: nowIso,
-      updated_at: nowIso,
-    }
+    const mistake = normalizeMistakeEntry(
+      {
+        id: `err-${randomUUID().slice(0, 8)}`,
+        title,
+        detail,
+        subject,
+        category,
+        first_divergence,
+        check_cue,
+        count: 1,
+        status: 'active',
+        episodes: [
+          {
+            at: nowIso,
+            outcome: 'fail',
+            note: episodeNote || first_divergence || '首次记下',
+          },
+        ],
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      nowMs,
+    )
     state.items.unshift(mistake)
     writeJsonAtomic(paths.mistakes, state)
+    maybeWriteAutoBackup({ tag: 'auto' })
     notify()
-    return { mistake, bumped: false }
+    return { mistake, bumped: false, skipped: false, relapsed: false }
   }
 
-  function resolveMistake(id, resolved = true) {
+  function resolveMistake(id, resolved = true, opts = {}) {
     ensureLayout()
     const state = loadMistakeState()
     const target = state.items.find((item) => item.id === id)
     if (!target) return null
-    target.status = resolved ? 'resolved' : 'active'
+    const nowMs = nowFn().getTime()
+    if (resolved) {
+      const res = markMistakeSelfFixed(target, state.items, nowMs, {
+        locale: opts.locale || 'zh-CN',
+        targetRetention: loadSettingsState().fsrs_retention,
+        note: opts.note,
+      })
+      writeJsonAtomic(paths.mistakes, state)
+      maybeWriteAutoBackup({ tag: 'auto' })
+      notify()
+      return { ...res.mistake, intervalLabel: res.label, intervalDays: res.intervalDays }
+    }
+    target.status = 'active'
+    target.due_at = 0
+    target.anchor_at = null
     target.updated_at = nowFn().toISOString()
     writeJsonAtomic(paths.mistakes, state)
+    maybeWriteAutoBackup({ tag: 'auto' })
     notify()
     return target
+  }
+
+  function recordMistakeOutcome(idOrTitle, outcome, opts = {}) {
+    ensureLayout()
+    const state = loadMistakeState()
+    const key = String(idOrTitle || '').trim()
+    if (!key) return null
+    const target =
+      state.items.find((item) => item.id === key) ||
+      findSimilarMistake(state.items, { title: key, subject: opts.subject || '' })
+    if (!target) return null
+    const nowMs = nowFn().getTime()
+    const res = applyMistakeOutcome(target, outcome, state.items, nowMs, {
+      locale: opts.locale || 'zh-CN',
+      targetRetention: loadSettingsState().fsrs_retention,
+      note: opts.note || '',
+      variantLevel: opts.variantLevel || opts.variant_level || '',
+    })
+    writeJsonAtomic(paths.mistakes, state)
+    maybeWriteAutoBackup({ tag: 'auto' })
+    notify()
+    return {
+      mistake: res.mistake,
+      outcome: res.outcome,
+      intervalLabel: res.label,
+      intervalDays: res.intervalDays,
+      halfLifeDays: res.halfLifeDays,
+    }
   }
 
   function deleteMistake(id) {
@@ -866,6 +1183,7 @@ export function createStudyStore(options = {}) {
     if (next.length === state.items.length) return false
     state.items = next
     writeJsonAtomic(paths.mistakes, state)
+    maybeWriteAutoBackup({ tag: 'auto' })
     notify()
     return true
   }
@@ -881,33 +1199,121 @@ export function createStudyStore(options = {}) {
       target.count = currentCount - 1
       target.updated_at = nowFn().toISOString()
       writeJsonAtomic(paths.mistakes, state)
+      maybeWriteAutoBackup({ tag: 'auto' })
       notify()
       return { deleted: false, mistake: target }
     }
     state.items.splice(idx, 1)
     writeJsonAtomic(paths.mistakes, state)
+    maybeWriteAutoBackup({ tag: 'auto' })
     notify()
     return { deleted: true, mistake: target }
   }
 
   function listMistakes(opts = {}) {
     const state = loadMistakeState()
+    const nowMs = nowFn().getTime()
     const status = opts.status || 'active'
     const query = clipText(opts.query || '', 120).toLowerCase()
-    let items = status === 'all' ? state.items : state.items.filter((item) => item.status === status)
+    let items = state.items.slice()
+    if (status === 'active') {
+      items = items.filter((item) => item.status === 'active' || isMistakeDueForRetest(item, nowMs))
+    } else if (status === 'due_retest') {
+      items = items.filter((item) => isMistakeDueForRetest(item, nowMs))
+    } else if (status === 'tracking') {
+      items = items.filter((item) => item.status !== 'active' && !isMistakeDueForRetest(item, nowMs))
+    } else if (status === 'consolidating') {
+      items = items.filter((item) => item.status === 'consolidating')
+    } else if (status === 'stable') {
+      items = items.filter((item) => item.status === 'stable')
+    } else if (status === 'resolved') {
+      items = items.filter((item) => item.status === 'consolidating' || item.status === 'stable')
+    }
     if (query) {
       items = items.filter((item) =>
-        [item.title, item.detail, item.subject].filter(Boolean).join('\n').toLowerCase().includes(query),
+        [item.title, item.detail, item.subject, item.category, item.first_divergence, item.check_cue]
+          .filter(Boolean)
+          .join('\n')
+          .toLowerCase()
+          .includes(query),
       )
     }
-    items = items.slice().sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'active' ? -1 : 1
-      const cDiff = (Number(b.count) || 1) - (Number(a.count) || 1)
-      if (cDiff !== 0) return cDiff
-      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
-    })
+    if (status === 'tracking') {
+      items.sort((a, b) => (Number(a.due_at) || Infinity) - (Number(b.due_at) || Infinity))
+    } else {
+      items.sort((a, b) => {
+        const aDue = isMistakeDueForRetest(a, nowMs)
+        const bDue = isMistakeDueForRetest(b, nowMs)
+        if (aDue !== bDue) return aDue ? -1 : 1
+        const aActive = a.status === 'active'
+        const bActive = b.status === 'active'
+        if (aActive !== bActive) return aActive ? -1 : 1
+        const relDiff = (Number(b.relapse_count) || 0) - (Number(a.relapse_count) || 0)
+        if (relDiff !== 0) return relDiff
+        const cDiff = (Number(b.count) || 1) - (Number(a.count) || 1)
+        if (cDiff !== 0) return cDiff
+        const riskA = computeBetaRisk(a.independent_correct, (a.independent_incorrect || 0) + (a.count || 1))
+        const riskB = computeBetaRisk(b.independent_correct, (b.independent_incorrect || 0) + (b.count || 1))
+        if (Math.abs(riskB - riskA) > 1e-6) return riskB - riskA
+        return String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+      })
+    }
     const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? opts.limit : items.length
     return items.slice(0, limit)
+  }
+
+  function getMistakeInsights(now = nowFn()) {
+    const nowMs = now instanceof Date ? now.getTime() : Number(now) || nowFn().getTime()
+    const all = loadMistakeState().items
+    const activeCount = all.filter((m) => m.status === 'active').length
+    const dueRetestCount = all.filter((m) => isMistakeDueForRetest(m, nowMs)).length
+    const trackingCount = all.filter((m) => m.status !== 'active' && !isMistakeDueForRetest(m, nowMs)).length
+    const stableCount = all.filter((m) => m.status === 'stable').length
+    const userFit = fitUserHalfLife(all)
+    const userHalfLifeDays = Math.round(userFit.half_life_days * 10) / 10
+
+    const byCategory = new Map()
+    let totalOccurrences = 0
+    for (const m of all) {
+      const cat = m.category || '未归类'
+      const w = Number(m.count) || 1
+      totalOccurrences += w
+      const cur = byCategory.get(cat) || { category: cat, items: 0, count: 0 }
+      cur.items += 1
+      cur.count += w
+      byCategory.set(cat, cur)
+    }
+    const rankedCats = Array.from(byCategory.values())
+      .filter((c) => c.category !== '未归类')
+      .sort((a, b) => b.count - a.count)
+    const topCat = rankedCats[0] || null
+    const topSharePct = topCat && totalOccurrences > 0 ? Math.round((topCat.count / totalOccurrences) * 100) : 0
+
+    const zhParts = []
+    if (topCat) zhParts.push(`高发：${topCat.category}（${topSharePct}%）`)
+    if (userFit.sample_count > 0) zhParts.push(`拟合半衰期 ${userHalfLifeDays} 天`)
+    if (dueRetestCount > 0) zhParts.push(`${dueRetestCount} 条巩固错因到期复测`)
+    else if (trackingCount > 0) zhParts.push(`${trackingCount} 条巩固追踪中`)
+
+    const enParts = []
+    if (topCat) enParts.push(`Top: ${topCat.category} (${topSharePct}%)`)
+    if (userFit.sample_count > 0) enParts.push(`Half-life ${userHalfLifeDays}d`)
+    if (dueRetestCount > 0) enParts.push(`${dueRetestCount} due retest`)
+    else if (trackingCount > 0) enParts.push(`${trackingCount} tracking`)
+
+    return {
+      total: all.length,
+      activeCount,
+      dueRetestCount,
+      trackingCount,
+      stableCount,
+      userHalfLifeDays,
+      userSampleCount: userFit.sample_count,
+      topCategory: topCat ? topCat.category : '',
+      topSharePct,
+      summaryZh: zhParts.join(' · '),
+      summaryEn: enParts.join(' · '),
+    }
   }
 
   function upsertWord(input = {}) {
@@ -1101,6 +1507,10 @@ export function createStudyStore(options = {}) {
     else if (norm.key === 'hard') bucket.hard_count += 1
     else if (norm.key === 'good') bucket.good_count += 1
     else if (norm.key === 'easy') bucket.easy_count += 1
+    // 认识/简单说明当前已记住，自动消掉红旗防止堆积
+    if ((norm.key === 'good' || norm.key === 'easy') && entry.flagged) {
+      entry.flagged = false
+    }
     stats.days[todayKey] = bucket
     stats.last_undo = {
       dayKey: todayKey,
@@ -1110,6 +1520,7 @@ export function createStudyStore(options = {}) {
 
     writeJsonAtomic(paths.vocab, state)
     pruneAndSaveVocabStats(stats, todayKey)
+    maybeWriteAutoBackup({ tag: 'auto' })
     notify()
     return { ...entry, intervalLabel: scheduled.label, intervalDays: scheduled.intervalDays }
   }
@@ -1156,22 +1567,60 @@ export function createStudyStore(options = {}) {
       return !due || due <= nowMs
     }
 
-    const dueReviews = state.words
+    const rTarget = Number(settings.fsrs_retention) || 0.9
+    const isLearningState = (w) => {
+      const st = w.srs?.state || 'new'
+      return st === 'learning' || st === 'relearning'
+    }
+    const rescueScore = (w) => {
+      const r = Number(w.srs?.stability) > 0 && Number(w.srs?.last_review_at) > 0
+        ? retrievability(w.srs, nowMs)
+        : 0
+      // 临界可救区（刚跌破目标保持率，R 在 0.45..rTarget）优先级最高
+      if (r >= 0.45 && r <= rTarget) return { band: 0, r }
+      if (r > rTarget) return { band: 1, r }
+      return { band: 2, r }
+    }
+
+    const baseDueReviews = state.words
       .filter((w) => !isBrandNewWord(w) && isDue(w))
       .sort((a, b) => {
-        if (Boolean(b.flagged) !== Boolean(a.flagged)) return b.flagged ? 1 : -1
-        const lDiff = (Number(b.lapses) || 0) - (Number(a.lapses) || 0)
-        if (lDiff !== 0) return lDiff
-        const sDiff = stabOf(a) - stabOf(b)
-        if (sDiff !== 0) return sDiff
+        const aLearn = isLearningState(a)
+        const bLearn = isLearningState(b)
+        if (aLearn !== bLearn) return aLearn ? -1 : 1
+        if (aLearn && bLearn) {
+          const dDiff = dueOf(a) - dueOf(b)
+          if (dDiff !== 0) return dDiff
+        }
+        const sa = rescueScore(a)
+        const sb = rescueScore(b)
+        if (sa.band !== sb.band) return sa.band - sb.band
+        if (Math.abs(sa.r - sb.r) > 0.01) return sa.r - sb.r
         const dDiff = dueOf(a) - dueOf(b)
         if (dDiff !== 0) return dDiff
         return String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
       })
 
+    // 红旗限量穿插：最多置顶 2 张红旗复习词，避免堆积红旗堵死正常队列
+    const topFlags = []
+    const restDue = []
+    for (const w of baseDueReviews) {
+      if (w.flagged && topFlags.length < 2) topFlags.push(w)
+      else restDue.push(w)
+    }
+    const dueReviews = [...topFlags, ...restDue]
+
+    const isPersonalWord = (w) => w.source === 'chat' || w.source === 'auto' || w.source === 'manual'
     const allNewWords = state.words
       .filter((w) => isBrandNewWord(w))
-      .sort((a, b) => (Boolean(b.flagged) !== Boolean(a.flagged) ? (b.flagged ? 1 : -1) : 0))
+      .sort((a, b) => {
+        const aP = isPersonalWord(a)
+        const bP = isPersonalWord(b)
+        if (aP !== bP) return aP ? -1 : 1
+        if (Boolean(b.flagged) !== Boolean(a.flagged)) return b.flagged ? 1 : -1
+        if (aP && bP) return String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+        return 0
+      })
 
     const todayNewWords = allNewWords.slice(0, progress.remainingNewQuota)
     const queue = [...dueReviews, ...todayNewWords]
@@ -1334,6 +1783,13 @@ export function createStudyStore(options = {}) {
       const deduped = history.filter((h) => h !== prevHook)
       deduped.push(prevHook)
       entry.rejected_mnemonics = deduped.slice(-MAX_REJECTED_MNEMONICS)
+      // 同时保存最近有效助记候选，便于一键回退或切换
+      const mHistory = Array.isArray(entry.mnemonic_history)
+        ? entry.mnemonic_history.map((h) => clipText(h, MAX_MNEMONIC_CHARS)).filter(Boolean)
+        : []
+      const mDeduped = mHistory.filter((h) => h !== prevHook)
+      mDeduped.push(prevHook)
+      entry.mnemonic_history = mDeduped.slice(-MAX_MNEMONIC_HISTORY)
     }
     entry.mnemonic = cleaned
     if (opts && (opts.source === 'user' || opts.source === 'ai' || opts.source === 'pack')) {
@@ -1350,6 +1806,25 @@ export function createStudyStore(options = {}) {
     writeJsonAtomic(paths.vocab, state)
     notify()
     return entry
+  }
+
+  function clearAllFlags() {
+    ensureLayout()
+    const state = loadVocabState()
+    let cleared = 0
+    const nowIso = nowFn().toISOString()
+    for (const w of state.words) {
+      if (w.flagged) {
+        w.flagged = false
+        w.updated_at = nowIso
+        cleared += 1
+      }
+    }
+    if (cleared > 0) {
+      writeJsonAtomic(paths.vocab, state)
+      notify()
+    }
+    return cleared
   }
 
   function resetWordProgress(wordOrId) {
@@ -1582,15 +2057,24 @@ export function createStudyStore(options = {}) {
 
   function getStats() {
     const records = readJsonlRecords(paths.records)
+    const nowMs = nowFn().getTime()
     const mistakes = loadMistakeState().items
-    const activeMistakes = mistakes.filter((m) => m.status === 'active').length
+    const dueRetestMistakes = mistakes.filter((m) => isMistakeDueForRetest(m, nowMs)).length
+    const activeMistakes = mistakes.filter((m) => m.status === 'active' || isMistakeDueForRetest(m, nowMs)).length
+    const consolidatingMistakes = mistakes.filter((m) => m.status === 'consolidating' && !isMistakeDueForRetest(m, nowMs)).length
+    const stableMistakes = mistakes.filter((m) => m.status === 'stable' && !isMistakeDueForRetest(m, nowMs)).length
+    const handoffCount = loadHandoffState().items.length
     const vocabState = loadVocabState()
     const flaggedWords = vocabState.words.filter((w) => w.flagged).length
     const pending = pendingReviewRecords().length
     return {
       records: records.length,
       activeMistakes,
+      dueRetestMistakes,
+      consolidatingMistakes,
+      stableMistakes,
       resolvedMistakes: mistakes.length - activeMistakes,
+      handoffCount,
       vocabCount: vocabState.words.length,
       flaggedWords,
       pendingReview: pending,
@@ -1606,7 +2090,8 @@ export function createStudyStore(options = {}) {
     const progress = getVocabProgress()
     const context = getLearnerContext()
     const activeMistakes = listMistakes({ status: 'active' })
-    const resolvedMistakes = listMistakes({ status: 'resolved' })
+    const resolvedMistakes = listMistakes({ status: 'tracking' })
+    const handoffs = listHandoffs(5)
     const records = listRecords({ limit: 50 })
     const vocabState = loadVocabState()
     const allWords = vocabState.words.slice().sort((a, b) => {
@@ -1640,18 +2125,29 @@ export function createStudyStore(options = {}) {
     if (context) {
       lines.push('', '## AI 现在记住的你', '', context)
     }
+    if (handoffs.length) {
+      lines.push('', `## 跨对话衔接（最近 ${handoffs.length} 条）`)
+      for (const h of handoffs) {
+        const label = [h.subject, h.topic].filter(Boolean).join('·')
+        lines.push(`- [${label}] 卡点：${h.stuck_at || '无'} → 打通：${h.breakthrough || '待继续'}${h.next_step ? `（下次：${h.next_step}）` : ''}`)
+      }
+    }
     if (activeMistakes.length) {
-      lines.push('', `## 待改错因（共 ${activeMistakes.length} 条）`)
+      lines.push('', `## 待改与到期复测错因（共 ${activeMistakes.length} 条）`)
       for (const m of activeMistakes) {
-        const sub = m.subject ? `[${m.subject}] ` : ''
-        lines.push(`- ${sub}${m.title}（${m.count} 次）${m.detail ? `：${m.detail}` : ''}`)
+        const sub = [m.subject, m.category].filter(Boolean).join('·')
+        const tag = sub ? `[${sub}] ` : ''
+        const cue = m.check_cue ? `｜避坑：${m.check_cue}` : m.detail ? `：${m.detail}` : ''
+        lines.push(`- ${tag}${m.title}（${m.count} 次）${cue}`)
       }
     }
     if (resolvedMistakes.length) {
-      lines.push('', `## 已改掉错因（共 ${resolvedMistakes.length} 条）`)
+      lines.push('', `## 巩固防复发错因（共 ${resolvedMistakes.length} 条）`)
       for (const m of resolvedMistakes) {
         const sub = m.subject ? `[${m.subject}] ` : ''
-        lines.push(`- ${sub}${m.title}（原 ${m.count} 次）`)
+        const pct = mistakeRetrievabilityPct(m, nowFn().getTime())
+        const statusText = m.status === 'stable' ? '已稳固' : '巩固中'
+        lines.push(`- ${sub}${m.title}（${statusText}，半衰期 ${Math.round((m.half_life_days || 3) * 10) / 10} 天${pct !== null ? `，保持 ${pct}%` : ''}）`)
       }
     }
     if (records.length) {
@@ -1682,13 +2178,14 @@ export function createStudyStore(options = {}) {
   function exportFullBackup() {
     return {
       format: 'dsh-go-study-backup',
-      schema_version: SCHEMA_VERSION,
+      schema_version: BACKUP_SCHEMA_VERSION,
       exported_at: nowFn().toISOString(),
       settings: loadSettingsState(),
       context: getLearnerContext(),
       cursor: loadCursorState(),
       records: readJsonlRecords(paths.records),
       mistakes: loadMistakeState().items,
+      handoffs: loadHandoffState().items,
       vocab: loadVocabState(),
       vocab_stats: loadVocabStatsState(),
     }
@@ -1729,45 +2226,94 @@ export function createStudyStore(options = {}) {
       }
     }
 
-    // 2. Mistakes: merge by id or normalized title, keep max count and newer updated_at.
+    // 2. Mistakes: merge by id or similarity key, preserving curves/samples/episodes.
     const mistakeState = loadMistakeState()
+    const nowMs = nowFn().getTime()
     const mistakeById = new Map(mistakeState.items.map((m) => [m.id, m]))
     const mistakeByKey = new Map(mistakeState.items.map((m) => [normalizeMatchKey(m.title), m]))
     let restoredMistakes = 0
     if (Array.isArray(rawPayload.mistakes)) {
-      for (const item of rawPayload.mistakes) {
-        if (!isPlainObject(item) || typeof item.title !== 'string' || !item.title.trim()) continue
-        const title = clipText(item.title, MAX_MISTAKE_TITLE_CHARS)
-        const key = normalizeMatchKey(title)
+      for (const rawItem of rawPayload.mistakes) {
+        if (!isPlainObject(rawItem) || typeof rawItem.title !== 'string' || !rawItem.title.trim()) continue
+        const check = validateMistakeCandidate(rawItem)
+        if (!check.ok) continue
+        const item = normalizeMistakeEntry({ ...rawItem, ...check.cleaned }, nowMs)
+        const key = normalizeMatchKey(item.title)
         const existing = (item.id && mistakeById.get(item.id)) || mistakeByKey.get(key)
         if (existing) {
           existing.count = Math.max(Number(existing.count) || 1, Number(item.count) || 1)
+          existing.relapse_count = Math.max(Number(existing.relapse_count) || 0, Number(item.relapse_count) || 0)
+          existing.independent_correct = Math.max(Number(existing.independent_correct) || 0, Number(item.independent_correct) || 0)
+          existing.independent_incorrect = Math.max(Number(existing.independent_incorrect) || 0, Number(item.independent_incorrect) || 0)
+          existing.assisted_count = Math.max(Number(existing.assisted_count) || 0, Number(item.assisted_count) || 0)
+          const mergedSamples = [...(existing.review_samples || []), ...(item.review_samples || [])]
+          const seenSampleIds = new Set()
+          existing.review_samples = mergedSamples.filter((s) => {
+            if (!s?.id || seenSampleIds.has(s.id)) return false
+            seenSampleIds.add(s.id)
+            return true
+          }).slice(-40)
           const incomingUpdated = String(item.updated_at || '')
           const existingUpdated = String(existing.updated_at || '')
           if (incomingUpdated > existingUpdated) {
             existing.updated_at = incomingUpdated
-            if (item.detail) existing.detail = clipText(item.detail, MAX_MISTAKE_DETAIL_CHARS)
-            if (item.subject) existing.subject = clipText(item.subject, 40)
-            if (item.status === 'resolved' || item.status === 'active') existing.status = item.status
+            if (item.detail) existing.detail = item.detail
+            if (item.subject) existing.subject = item.subject
+            if (item.category) existing.category = item.category
+            if (item.first_divergence) existing.first_divergence = item.first_divergence
+            if (item.check_cue) existing.check_cue = item.check_cue
+            existing.status = item.status
+            existing.half_life_days = item.half_life_days
+            existing.anchor_at = item.anchor_at
+            existing.due_at = item.due_at
+            existing.independent_streak = item.independent_streak
+          }
+          if (Array.isArray(item.episodes) && item.episodes.length) {
+            const seenEp = new Set((existing.episodes || []).map((e) => `${e.at}|${e.outcome}`))
+            for (const ep of item.episodes) {
+              const ek = `${ep.at}|${ep.outcome}`
+              if (!seenEp.has(ek)) {
+                existing.episodes.push(ep)
+                seenEp.add(ek)
+              }
+            }
+            existing.episodes = existing.episodes.slice(-5)
           }
         } else {
-          const entry = {
-            id: clipText(item.id || '', 40) || `err-${randomUUID().slice(0, 8)}`,
-            title,
-            detail: clipText(item.detail || '', MAX_MISTAKE_DETAIL_CHARS),
-            subject: clipText(item.subject || '', 40),
-            count: Math.max(1, Math.floor(Number(item.count) || 1)),
-            status: item.status === 'resolved' ? 'resolved' : 'active',
-            created_at: String(item.created_at || nowIso),
-            updated_at: String(item.updated_at || nowIso),
-          }
-          mistakeState.items.push(entry)
-          mistakeById.set(entry.id, entry)
-          mistakeByKey.set(key, entry)
+          mistakeState.items.push(item)
+          mistakeById.set(item.id, item)
+          mistakeByKey.set(key, item)
           restoredMistakes += 1
         }
       }
       writeJsonAtomic(paths.mistakes, mistakeState)
+    }
+
+    // 2b. Handoffs: merge bounded cross-chat continuity snapshots.
+    if (Array.isArray(rawPayload.handoffs) && rawPayload.handoffs.length > 0) {
+      const handoffState = loadHandoffState()
+      const byTopic = new Map(handoffState.items.map((h) => [normalizeMatchKey(h.topic), h]))
+      for (const h of rawPayload.handoffs) {
+        if (!isPlainObject(h) || (!h.stuck_at && !h.breakthrough)) continue
+        const topic = clipText(stripSystemNoise(h.topic || '学习进度衔接'), 80)
+        const key = normalizeMatchKey(topic)
+        const prev = byTopic.get(key)
+        if (!prev || String(h.updated_at || '') > String(prev.updated_at || '')) {
+          byTopic.set(key, {
+            id: clipText(h.id || '', 40) || `ho-${randomUUID().slice(0, 8)}`,
+            topic,
+            subject: clipText(stripSystemNoise(h.subject || ''), 40),
+            stuck_at: clipText(stripSystemNoise(h.stuck_at || ''), 240),
+            breakthrough: clipText(stripSystemNoise(h.breakthrough || ''), 240),
+            next_step: clipText(stripSystemNoise(h.next_step || ''), 200),
+            updated_at: String(h.updated_at || nowIso),
+          })
+        }
+      }
+      handoffState.items = Array.from(byTopic.values())
+        .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+        .slice(0, MAX_HANDOFF_ITEMS)
+      writeJsonAtomic(paths.handoff, handoffState)
     }
 
     // 3. Vocab: merge by lowercase word, keep deeper/newer progress and backfill missing fields.
@@ -1939,9 +2485,13 @@ export function createStudyStore(options = {}) {
     deleteRecord,
     addOrBumpMistake,
     resolveMistake,
+    recordMistakeOutcome,
     decrementMistake,
     deleteMistake,
     listMistakes,
+    getMistakeInsights,
+    saveHandoff,
+    listHandoffs,
     upsertWord,
     importWordPack,
     reviewWord,
@@ -1952,6 +2502,7 @@ export function createStudyStore(options = {}) {
     getFlashcardQueue,
     queryVocab,
     flagWord,
+    clearAllFlags,
     updateMnemonic,
     resetWordProgress,
     toggleStyleSample,
@@ -1978,5 +2529,7 @@ export function createStudyStore(options = {}) {
     exportMarkdownSummary,
     exportFullBackup,
     importFullBackup,
+    writeAutoBackup: () => maybeWriteAutoBackup({ tag: 'auto', force: true }),
+    listBackupFiles,
   }
 }

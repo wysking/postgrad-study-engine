@@ -1,13 +1,13 @@
 {
   "name": "dsh-go-study",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "title": {
-    "zh": "学习搭子 · 背词防忘 · 错题本 · 长期记忆",
-    "en": "Study Buddy · Smart Vocab, Error Log & Long-Term Memory"
+    "zh": "学习搭子 · 智能背词 · 遗忘曲线错因本 · 跨对话记忆",
+    "en": "Study Buddy · Smart Vocab, Forgetting-Curve Error Log & Memory"
   },
   "summary": {
-    "zh": "把手机里的 AI 变成真正懂你、陪你上岸的私人学习搭子。① 背单词总忘还怕复习雪崩？内置四级、六级、考研、雅思托福与职场 1.1 万全量词库，每词自带精修记忆钩子，背不住可让 AI 按你的脑洞换助记，并根据遗忘规律自动控量防崩溃。② 新开对话 AI 就失忆？它会持续记住你的学习进度与知识盲区，聊得越久越像跟了你半年的私教。③ 错题聊完就沉底？一键记入错题本，反复错的坑自动标重点，随时针对薄弱点出同类题练到彻底改掉。",
-    "en": "Turn your mobile AI into a personal study buddy that truly remembers you. (1) Tired of forgetting words or drowning in overdue reviews? Includes 11,000+ syllabus words—every single one with a refined memory hook—plus AI-rewritten mnemonics in your own style and smart daily pacing that prevents review avalanches. (2) Frustrated when a new chat forgets everything you studied? It builds durable learning memory so your AI tutor knows your weak spots across chats. (3) Keep repeating the same mistakes? Save error causes with one tap, track recurring traps automatically, and drill targeted follow-up questions until they stick."
+    "zh": "把手机里的 AI 变成真正懂你、不失忆、陪你上岸的私人学习搭子。① 智能背词不堆积：内置四六级、考研、雅思托福与职场 1.1 万全量精修助记词库，临界遗忘抢救排序、翻面一点即换助记、答对自动消旗。② 错因本洁净且真改掉：自动拦截系统文字/空条目；同源错因智能归并并点明「错在哪·怎么避坑」；点「已改掉」转入遗忘曲线巩固防复发，独立答对间隔拉长、答错打回重测，全程零弹窗；删除采用低调入口+“是/否”二次确认防误触。③ 跨对话不断档：记住你上次卡在哪、怎么通的，零截断不打断闲聊，随口卡点静默记下。④ 权限透明安心用：所有学习数据纯本地存储并自动滚动留底（不上传第三方服务器），文件权限仅用于个人词表/Anki 本地导入（严格跳过私人助记字段）与本地防丢备份。",
+    "en": "Turn your mobile AI into a personal study buddy that truly understands you. (1) Smart Vocab: 11,000+ syllabus words with refined hooks, rescue-first scheduling, one-tap hook swap on card flip, and auto flag clearing. (2) Clean Error Log with Forgetting Curve: blocks system noise and placeholders, clusters recurring traps with root cause and check cues, and moves 'Fixed' items into a forgetting-curve consolidation queue—AI silently distinguishes independent vs hinted passes with zero popups, plus two-step Yes/No delete confirmation. (3) Seamless Cross-Chat Memory: remembers where you got stuck and what clicked, packed cleanly without mid-sentence truncation or interrupting casual chats. (4) Transparent Local Privacy: all study data stays on-device with automatic rolling backups; file access is used strictly for local wordbook/Anki import (skipping private hooks) and local backup export."
   },
   "category": "memory",
   "tags": [

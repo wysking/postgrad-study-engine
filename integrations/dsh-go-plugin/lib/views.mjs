@@ -9,6 +9,8 @@
  *   author feedback sections so background LLM calls stay opt-in (off by default).
  */
 import { formatAdaptiveBadge } from './adaptive.mjs'
+import { isMistakeDueForRetest, mistakeRetrievabilityPct } from './mistake-srs.mjs'
+import { formatInterval } from './srs.mjs'
 import { wordPackOptions } from './wordbooks.mjs'
 
 const isEn = (locale) => typeof locale === 'string' && locale.toLowerCase().startsWith('en')
@@ -84,6 +86,8 @@ export function rememberToolCard(value) {
   const meta = {
     record: { title: '已记住这次学习', badge: '学习记录', tone: 'good' },
     mistake: { title: '已记入错因本', badge: '错因本', tone: 'warn' },
+    mistake_review: { title: '已更新错因曲线', badge: '错因复测', tone: 'info' },
+    handoff: { title: '已记下衔接点', badge: '对话衔接', tone: 'good' },
     vocab: { title: '已加入词本', badge: '词本', tone: 'info' },
   }[value.kind] || { title: '已保存', badge: '学习搭子', tone: 'good' }
 
@@ -562,8 +566,50 @@ function buildSearchForm(en) {
 
 // ── Native panel 1: Study Memory, Errors & Settings ─────────────────────────
 
-export function memoryPanelData(store, locale, scope = {}) {
+function formatMistakeSubtitle(m, en, nowMs) {
+  const parts = []
+  if (m.subject) parts.push(m.subject)
+  if (m.category) parts.push(m.category)
+  const count = Number(m.count) || 1
+  if (isMistakeDueForRetest(m, nowMs)) {
+    const pct = mistakeRetrievabilityPct(m, nowMs)
+    parts.push(
+      en
+        ? pct !== null
+          ? `Due retest · ${pct}%`
+          : 'Due retest'
+        : pct !== null
+          ? `到期复测 · 保持${pct}%`
+          : '到期复测',
+    )
+  } else if ((Number(m.relapse_count) || 0) > 0) {
+    parts.push(en ? `Relapsed ${m.relapse_count}x · ${count}x` : `复发${m.relapse_count}次 · 累计${count}次`)
+  } else {
+    parts.push(en ? `${count}x` : `已犯 ${count} 次`)
+  }
+  return shortText(parts.join(' · '), 64)
+}
+
+function formatMistakeDetailLine(m, en) {
+  const parts = []
+  if (m.first_divergence) parts.push(en ? `Err: ${m.first_divergence}` : `错在：${m.first_divergence}`)
+  if (m.check_cue) parts.push(en ? `Cue: ${m.check_cue}` : `避坑：${m.check_cue}`)
+  if (parts.length) return shortText(parts.join(' ｜ '), 120)
+  return m.detail ? shortText(m.detail, 120) : ''
+}
+
+function formatTrackingTrailing(m, en, nowMs) {
+  if (m.status === 'stable') return en ? 'Stable' : '已稳固'
+  const due = Number(m.due_at) || 0
+  if (due > nowMs) {
+    return en ? `${formatInterval(due - nowMs, 'en-US')}` : `${formatInterval(due - nowMs, 'zh-CN')}后测`
+  }
+  return en ? 'Soon' : '待抽测'
+}
+
+export function memoryPanelData(store, locale, scope = {}, uiState = {}) {
   const en = isEn(locale)
+  const nowMs = Date.now()
   const stats = store.getStats()
   const settings = store.getSettings()
   const sessionStudyMode = store.isStudySession(scope?.sessionId)
@@ -574,22 +620,61 @@ export function memoryPanelData(store, locale, scope = {}) {
       ? 'Not summarized yet. Chat a few rounds and tap Refresh whenever you like.'
       : '还没生成画像。聊几轮或记完错因后点「整理最新记忆」，新对话就会自动记住你。'
 
+  const insights = typeof store.getMistakeInsights === 'function' ? store.getMistakeInsights(nowMs) : null
+  const mistakeInsightText = insights
+    ? (en ? insights.summaryEn : insights.summaryZh) || ''
+    : ''
+
   const mistakes = store.listMistakes({ status: 'active', limit: 30 })
   const mistakeItems = mistakes.slice(0, 10).map((m) => ({
     title: shortText(m.title, 34),
-    subtitle: shortText([m.subject, m.detail].filter(Boolean).join(' · ') || (en ? 'Tap to practice' : '点一下出同类题'), 54),
-    trailing: en ? `${m.count}x` : `${m.count}次`,
-    icon: 'bug',
-    tone: m.count >= 3 ? 'warn' : undefined,
+    subtitle: formatMistakeSubtitle(m, en, nowMs),
+    trailing: isMistakeDueForRetest(m, nowMs) ? (en ? 'Retest' : '复测') : (en ? `${m.count}x` : `${m.count}次`),
+    icon: isMistakeDueForRetest(m, nowMs) ? 'repeat' : 'bug',
+    tone: isMistakeDueForRetest(m, nowMs) || m.count >= 3 ? 'warn' : undefined,
     action: { id: 'practice-mistake', args: { id: m.id, title: shortText(m.title, 34) } },
   }))
-  const moreMistakeItems = mistakes.slice(8, 30).map((m) => ({
+  const moreMistakeItems = mistakes.slice(6, 30).map((m) => ({
     title: shortText(m.title, 34),
-    subtitle: shortText([m.subject, m.detail].filter(Boolean).join(' · ') || (en ? 'Tap to practice' : '点一下出同类题'), 54),
-    trailing: en ? `${m.count}x` : `${m.count}次`,
-    icon: 'bug',
-    tone: m.count >= 3 ? 'warn' : undefined,
+    subtitle: formatMistakeSubtitle(m, en, nowMs),
+    trailing: isMistakeDueForRetest(m, nowMs) ? (en ? 'Retest' : '复测') : (en ? `${m.count}x` : `${m.count}次`),
+    icon: isMistakeDueForRetest(m, nowMs) ? 'repeat' : 'bug',
+    tone: isMistakeDueForRetest(m, nowMs) || m.count >= 3 ? 'warn' : undefined,
     action: { id: 'practice-mistake', args: { id: m.id, title: shortText(m.title, 34) } },
+  }))
+
+  const trackingMistakes = store.listMistakes({ status: 'tracking', limit: 12 })
+  const trackingMistakeItems = trackingMistakes.map((m) => {
+    const pct = mistakeRetrievabilityPct(m, nowMs)
+    const hl = Math.round((Number(m.half_life_days) || 3) * 10) / 10
+    return {
+      title: shortText(m.title, 34),
+      subtitle: shortText(
+        en
+          ? `Half-life ${hl}d${pct !== null ? ` · Retention ${pct}%` : ''} · Tap to retest`
+          : `半衰期 ${hl} 天${pct !== null ? ` · 保持 ${pct}%` : ''} · 点一下抽测`,
+        60,
+      ),
+      trailing: formatTrackingTrailing(m, en, nowMs),
+      icon: m.status === 'stable' ? 'check' : 'clock',
+      tone: m.status === 'stable' ? 'good' : undefined,
+      action: { id: 'practice-mistake', args: { id: m.id, title: shortText(m.title, 34) } },
+    }
+  })
+
+  const handoffs = typeof store.listHandoffs === 'function' ? store.listHandoffs(3) : []
+  const handoffItems = handoffs.map((h) => ({
+    title: shortText([h.subject, h.topic].filter(Boolean).join(' · ') || (en ? 'Progress' : '进度衔接'), 32),
+    subtitle: shortText(
+      [
+        h.stuck_at ? (en ? `Stuck: ${h.stuck_at}` : `卡：${h.stuck_at}`) : '',
+        h.breakthrough ? (en ? `Click: ${h.breakthrough}` : `通：${h.breakthrough}`) : '',
+      ]
+        .filter(Boolean)
+        .join(' → '),
+      72,
+    ),
+    icon: 'bookmark',
   }))
 
   const records = store.listRecords({ limit: 20 })
@@ -602,10 +687,10 @@ export function memoryPanelData(store, locale, scope = {}) {
   const deletableRecordItems = records.map((r) => ({
     title: shortText(r.topic || r.subject_label || (en ? 'Study note' : '学习记录'), 28),
     subtitle: shortText(r.summary, 52),
-    trailing: en ? 'Delete' : '删除',
+    trailing: uiState?.pendingDeleteRecordId === r.record_id ? (en ? 'Confirm?' : '待确认') : (en ? 'Delete' : '删除'),
     icon: 'delete',
     tone: 'warn',
-    action: { id: 'delete-record', args: { id: r.record_id } },
+    action: { id: 'request-delete-record', args: { id: r.record_id } },
   }))
 
   const modeBadge = sessionStudyMode ? (en ? 'Active' : '学习中') : en ? 'Paused' : '本对话已暂停'
@@ -650,8 +735,11 @@ export function memoryPanelData(store, locale, scope = {}) {
       : en
         ? 'Auto-refresh is off (zero background tokens)'
         : '自动整理已关闭（不后台耗额度，需要时手动点）',
+    mistakeInsightText,
     mistakeItems,
     moreMistakeItems,
+    trackingMistakeItems,
+    handoffItems,
     recordItems,
     deletableRecordItems,
     mistakeForm: {
@@ -700,11 +788,13 @@ function legacyMemoryView(en) {
   }
 }
 
-export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
+export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps, maybeUiState = {}) {
   const hasStore = storeOrScope && typeof storeOrScope.getStats === 'function'
   const store = hasStore ? storeOrScope : null
   const caps = hasStore ? maybeCaps : scopeOrCaps
+  const uiState = hasStore ? (maybeUiState || {}) : {}
   const en = isEn(caps?.locale)
+  const nowMs = Date.now()
 
   const canPick = Boolean(caps?.features?.includes?.('files'))
 
@@ -712,8 +802,18 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
 
   const memoryEmpty = Boolean(store && isMemoryEmpty(store))
   const allActiveMistakes = store && !memoryEmpty ? store.listMistakes({ status: 'active', limit: 30 }) : []
-  const topMistakes = allActiveMistakes.slice(0, 8)
-  const hasMoreMistakes = allActiveMistakes.length > 8
+  const trackingMistakes = store && !memoryEmpty ? store.listMistakes({ status: 'tracking', limit: 12 }) : []
+  const insights = store && !memoryEmpty && typeof store.getMistakeInsights === 'function'
+    ? store.getMistakeInsights(nowMs)
+    : null
+  const hasInsight = Boolean(insights && (insights.summaryZh || insights.summaryEn))
+  // 控制详卡数量最多 6 张，保证重载场景下整棵 Panel 远低于 120 节点预算
+  const topMistakes = allActiveMistakes.slice(0, 6)
+  const hasMoreMistakes = allActiveMistakes.length > 6
+  const pendingDeleteMistakeId = uiState.pendingDeleteMistakeId || ''
+  const pendingDeleteRecordId = uiState.pendingDeleteRecordId || ''
+  const hasHandoffs = Boolean(store && typeof store.listHandoffs === 'function' && store.listHandoffs(1).length > 0)
+
   const mistakeTabChildren = memoryEmpty
     ? [
         {
@@ -737,6 +837,16 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
         },
       ]
     : [
+        ...(hasInsight
+          ? [
+              {
+                type: 'text',
+                text: { $: 'data.mistakeInsightText' },
+                tone: 'muted',
+                style: { size: 'caption' },
+              },
+            ]
+          : []),
         {
           type: 'collapsible',
           label: en ? 'Add a mistake' : '手动补记一条',
@@ -746,60 +856,80 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
         ...(topMistakes.length
           ? topMistakes.map((m) => {
               const count = Number(m.count) || 1
+              const detailLine = formatMistakeDetailLine(m, en)
+              const confirmingDelete = pendingDeleteMistakeId === m.id
               const cardChildren = [
                 {
                   type: 'text',
-                  text: shortText(m.title, 44),
+                  text: shortText(m.title, 40),
                   style: { size: 'body', weight: 'semibold', maxLines: 2 },
                 },
                 {
                   type: 'text',
-                  text: shortText(
-                    [m.subject, en ? `${count}x` : `已犯 ${count} 次`].filter(Boolean).join(' · '),
-                    60,
-                  ),
-                  tone: 'muted',
+                  text: formatMistakeSubtitle(m, en, nowMs),
+                  tone: isMistakeDueForRetest(m, nowMs) ? 'warn' : 'muted',
                   style: { size: 'caption' },
                 },
               ]
-              if (m.detail) {
+              if (detailLine) {
                 cardChildren.push({
                   type: 'text',
-                  text: shortText(m.detail, 120),
+                  text: detailLine,
                   style: { size: 'caption', maxLines: 3 },
                 })
               }
-              cardChildren.push({
-                type: 'actions',
-                items: [
+              if (confirmingDelete) {
+                cardChildren.push({
+                  type: 'text',
+                  text: en ? `Delete "${shortText(m.title, 20)}"?` : `确定删除「${shortText(m.title, 18)}」吗？`,
+                  tone: 'warn',
+                  style: { size: 'caption', weight: 'semibold' },
+                })
+                const confirmItems = [
                   {
-                    label: en ? 'Practice' : '出同类题',
-                    icon: 'sparkle',
-                    action: { id: 'practice-mistake', args: { id: m.id, title: shortText(m.title, 34) } },
+                    label: en ? 'Yes, delete' : '是，确认删除',
+                    icon: 'delete',
+                    action: { id: 'confirm-delete-mistake', args: { id: m.id } },
                   },
                   {
-                    label: en ? 'Fixed' : '已改掉',
+                    label: en ? 'No, keep' : '否，保留',
                     icon: 'check',
-                    action: { id: 'resolve-mistake', args: { id: m.id } },
+                    style: 'plain',
+                    action: { id: 'cancel-delete-mistake', args: { id: m.id } },
                   },
-                ],
-              })
-              const undoItems = []
-              if (count > 1) {
-                undoItems.push({
-                  label: en ? 'Mis-tap -1' : '误点 -1',
-                  icon: 'history',
-                  style: 'plain',
-                  action: { id: 'decrement-mistake', args: { id: m.id } },
+                ]
+                if (count > 1) {
+                  confirmItems.push({
+                    label: en ? '-1 only' : '仅减 1 次',
+                    icon: 'history',
+                    style: 'plain',
+                    action: { id: 'decrement-mistake', args: { id: m.id } },
+                  })
+                }
+                cardChildren.push({ type: 'actions', items: confirmItems })
+              } else {
+                cardChildren.push({
+                  type: 'actions',
+                  items: [
+                    {
+                      label: en ? 'Practice' : '出同类题',
+                      icon: 'sparkle',
+                      action: { id: 'practice-mistake', args: { id: m.id, title: shortText(m.title, 34) } },
+                    },
+                    {
+                      label: en ? 'Fixed' : '已改掉',
+                      icon: 'check',
+                      action: { id: 'resolve-mistake', args: { id: m.id } },
+                    },
+                    {
+                      label: en ? 'Del' : '删',
+                      icon: 'delete',
+                      style: 'plain',
+                      action: { id: 'request-delete-mistake', args: { id: m.id } },
+                    },
+                  ],
                 })
               }
-              undoItems.push({
-                label: en ? 'Delete' : '删除误记',
-                icon: 'delete',
-                style: 'plain',
-                action: { id: 'delete-mistake', args: { id: m.id } },
-              })
-              cardChildren.push({ type: 'actions', items: undoItems })
               return {
                 type: 'stack',
                 style: { card: 'surface', padding: 'M', gap: 'S' },
@@ -809,7 +939,9 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
           : [
               {
                 type: 'text',
-                text: en ? 'No open mistakes right now. Nice work!' : '目前没有待改错因，继续保持。',
+                text: en
+                  ? 'No urgent mistakes right now. Tracked items stay below.'
+                  : '当前没有待攻克错因，巩固中的条目在下方遗忘曲线追踪中。',
                 tone: 'muted',
                 style: { size: 'caption' },
               },
@@ -823,6 +955,18 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
                 style: { size: 'caption' },
               },
               { type: 'list', items: { $: 'data.moreMistakeItems' } },
+            ]
+          : []),
+        ...(trackingMistakes.length
+          ? [
+              {
+                type: 'collapsible',
+                label: en
+                  ? `Consolidating (${trackingMistakes.length} · curve tracking)`
+                  : `巩固防复发（${trackingMistakes.length} 条 · 曲线追踪）`,
+                expanded: topMistakes.length === 0,
+                children: [{ type: 'list', items: { $: 'data.trackingMistakeItems' } }],
+              },
             ]
           : []),
       ]
@@ -884,6 +1028,22 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
           {
             label: en ? 'Memory' : '记忆',
             children: [
+              ...(hasHandoffs
+                ? [
+                    {
+                      type: 'stack',
+                      style: { card: 'surface', padding: 'M', gap: 'S' },
+                      children: [
+                        {
+                          type: 'text',
+                          text: en ? 'Last chat handoff' : '上次衔接（新对话自动记住）',
+                          style: { size: 'body', weight: 'semibold' },
+                        },
+                        { type: 'list', items: { $: 'data.handoffItems' } },
+                      ],
+                    },
+                  ]
+                : []),
               {
                 type: 'stack',
                 style: { card: 'surface', padding: 'M', gap: 'S' },
@@ -906,19 +1066,42 @@ export function memoryPanelView(storeOrScope, scopeOrCaps, maybeCaps) {
               {
                 type: 'collapsible',
                 label: en ? 'Delete mis-tapped notes' : '删除误记记录',
-                expanded: false,
+                expanded: Boolean(pendingDeleteRecordId),
                 children: [
-                  {
-                    type: 'text',
-                    text: en ? 'Tap any note below to delete it immediately.' : '点下面任意一条即可直接删除（防误触）。',
-                    tone: 'muted',
-                    style: { size: 'caption' },
-                  },
+                  ...(pendingDeleteRecordId
+                    ? [
+                        {
+                          type: 'text',
+                          text: en ? 'Delete this note permanently?' : '确定删除这条学习记录吗？',
+                          tone: 'warn',
+                          style: { size: 'caption', weight: 'semibold' },
+                        },
+                        {
+                          type: 'actions',
+                          items: [
+                            {
+                              label: en ? 'Yes, delete' : '是，确认删除',
+                              icon: 'delete',
+                              action: { id: 'confirm-delete-record', args: { id: pendingDeleteRecordId } },
+                            },
+                            {
+                              label: en ? 'No, keep' : '否，保留',
+                              icon: 'check',
+                              style: 'plain',
+                              action: { id: 'cancel-delete-record', args: { id: pendingDeleteRecordId } },
+                            },
+                          ],
+                        },
+                      ]
+                    : [
+                        {
+                          type: 'text',
+                          text: en ? 'Tap a note below to confirm deletion.' : '点下面任意一条后会弹出“是/否”二次确认。',
+                          tone: 'muted',
+                          style: { size: 'caption' },
+                        },
+                      ]),
                   { type: 'list', items: { $: 'data.deletableRecordItems' } },
-                  {
-                    type: 'actions',
-                    items: [{ label: en ? 'Undo latest' : '撤回最新一条', icon: 'delete', action: 'delete-latest', style: 'plain' }],
-                  },
                 ],
               },
             ],
@@ -1683,6 +1866,13 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
             },
           ],
         },
+        {
+          type: 'actions',
+          items: [
+            { label: en ? 'Swap hook' : '换个助记', icon: 'refresh', action: 'card-flag-rewrite', style: 'plain' },
+            { label: en ? 'Ask chat AI' : '让AI帮记', icon: 'chat', action: 'ask-ai-mnemonic', style: 'plain' },
+          ],
+        },
       )
     } else {
       flashcardChildren.push(
@@ -1743,10 +1933,6 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
           },
         ]
 
-    const hookActionRow = [
-      { label: en ? 'New hook' : '一键换助记', icon: 'flag', action: 'card-flag-rewrite', style: 'plain' },
-      { label: en ? 'Ask chat AI' : '让AI帮记', icon: 'chat', action: 'ask-ai-mnemonic', style: 'plain' },
-    ]
     const secondaryActionRow = [
       {
         label: isStyleSample ? (en ? 'Style saved' : '已设风格样本') : en ? 'Save as style' : '设为风格参考',
@@ -1758,12 +1944,22 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
         ? { label: en ? 'Undo last' : '撤销上一张', icon: 'history', action: 'undo-review', style: 'plain' }
         : { label: en ? 'Reset progress' : '重置本词进度', icon: 'refresh', action: 'reset-word-progress', style: 'plain' },
     ]
-    const dangerActionRow = hasUndo
+    const confirmingDeleteWord = Boolean(
+      uiState?.pendingDeleteWord &&
+      queueInfo?.current?.word &&
+      uiState.pendingDeleteWord.toLowerCase() === queueInfo.current.word.toLowerCase(),
+    )
+    const dangerActionRow = confirmingDeleteWord
       ? [
-          { label: en ? 'Reset progress' : '重置本词进度', icon: 'refresh', action: 'reset-word-progress', style: 'plain' },
-          { label: en ? 'Delete word' : '从词本删除', icon: 'delete', action: 'delete-word', style: 'plain' },
+          { label: en ? 'Yes, delete' : '是，确认删除', icon: 'delete', action: 'confirm-delete-word' },
+          { label: en ? 'No, keep' : '否，保留', icon: 'check', action: 'cancel-delete-word', style: 'plain' },
         ]
-      : [{ label: en ? 'Delete word' : '从词本删除', icon: 'delete', action: 'delete-word', style: 'plain' }]
+      : hasUndo
+        ? [
+            { label: en ? 'Reset progress' : '重置本词进度', icon: 'refresh', action: 'reset-word-progress', style: 'plain' },
+            { label: en ? 'Del word' : '删', icon: 'delete', action: 'request-delete-word', style: 'plain' },
+          ]
+        : [{ label: en ? 'Del word' : '删', icon: 'delete', action: 'request-delete-word', style: 'plain' }]
 
     cardTabChildren = [
       progressBandNode,
@@ -1775,12 +1971,21 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
       ...ratingRows,
       {
         type: 'collapsible',
-        label: en ? 'Card tools (hook / undo / edit)' : '卡片工具（换助记 / 撤销 / 编辑）',
-        expanded: false,
+        label: en ? 'Card tools (edit / undo / more)' : '卡片工具（编辑 / 撤销 / 更多）',
+        expanded: confirmingDeleteWord,
         children: [
-          { type: 'actions', items: hookActionRow },
           { type: 'actions', items: secondaryActionRow },
           buildEditHookForm(en),
+          ...(confirmingDeleteWord
+            ? [
+                {
+                  type: 'text',
+                  text: en ? `Delete "${queueInfo.current.word}" from deck?` : `确定从词本删除「${queueInfo.current.word}」吗？`,
+                  tone: 'warn',
+                  style: { size: 'caption', weight: 'semibold' },
+                },
+              ]
+            : []),
           { type: 'actions', items: dangerActionRow },
         ],
       },
@@ -1790,6 +1995,7 @@ export function vocabPanelView(storeOrScope, scopeOrCaps, maybeCaps, uiState = {
   const libraryActions = []
   if (stats.flaggedWords > 0) {
     libraryActions.push({ label: en ? 'Rewrite flags' : '重写红旗助记', icon: 'sparkle', action: 'rewrite-flags' })
+    libraryActions.push({ label: en ? 'Clear flags' : '清空红旗', icon: 'clear', action: 'clear-all-flags', style: 'plain' })
   }
   libraryActions.push({ label: en ? 'Story quiz' : '难词编段子', icon: 'chat', action: 'story-quiz' })
 

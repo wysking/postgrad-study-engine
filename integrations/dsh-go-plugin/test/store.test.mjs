@@ -484,3 +484,55 @@ test('full backup/restore, expanded markdown summary, resetWordProgress, and dec
     rmSync(dir2, { recursive: true, force: true })
   }
 })
+
+test('handoff stays bounded, auto-backups self-heal corrupted JSON, and vocab queue prioritizes rescue & auto-clears flags', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-go-study-v06-'))
+  try {
+    const store = createStudyStore({ rootDir: dir })
+
+    // 1. Handoff continuity slot stays bounded to 5 items and overwrites same topic
+    for (let i = 1; i <= 7; i += 1) {
+      store.saveHandoff({
+        topic: `知识点${i}`,
+        subject: '数学',
+        stuck_at: `第${i}个卡点`,
+        breakthrough: `第${i}个打通法`,
+      })
+    }
+    assert.equal(store.listHandoffs(10).length, 5)
+    store.saveHandoff({
+      topic: '知识点7',
+      subject: '数学',
+      stuck_at: '新卡点',
+      breakthrough: '更顺的打通法',
+    })
+    assert.equal(store.listHandoffs(10).length, 5)
+    assert.equal(store.listHandoffs(1)[0].breakthrough, '更顺的打通法')
+
+    // 2. Auto-backup snapshot & self-healing after corrupted mistakes.json
+    store.addOrBumpMistake({ title: '分部积分正负号搞反', subject: '数学', check_cue: '先写uv再减积分' })
+    const bakPath = store.writeAutoBackup()
+    assert.ok(bakPath)
+    writeFileSync(store.paths.mistakes, '{CORRUPTED_JSON', 'utf8')
+    const healed = store.listMistakes({ status: 'active' })
+    assert.equal(healed.length, 1)
+    assert.equal(healed[0].title, '分部积分正负号搞反')
+
+    // 3. Vocab queue: chat/manual new words precede pack new words; review 'good' auto-clears flag; clearAllFlags clears remaining
+    store.importWordPack('cet4', [
+      { word: 'packone', meaning: '词书词一', mnemonic: '助记一' },
+      { word: 'packtwo', meaning: '词书词二', mnemonic: '助记二' },
+    ])
+    store.upsertWord({ word: 'chatword', meaning: '聊天生词', source: 'chat', flagged: true })
+    store.upsertWord({ word: 'flagword', meaning: '红旗词', source: 'manual', flagged: true })
+    const q = store.getFlashcardQueue()
+    assert.equal(q.current.word === 'chatword' || q.current.word === 'flagword', true)
+    store.reviewWord(q.current.word, 'good')
+    const afterReview = store.listVocab({ limit: 20 }).words.find((w) => w.word === q.current.word)
+    assert.equal(afterReview.flagged, false)
+    assert.equal(store.clearAllFlags(), 1)
+    assert.equal(store.getStats().flaggedWords, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
