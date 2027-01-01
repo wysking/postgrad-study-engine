@@ -28,10 +28,10 @@ Sound familiar?
   - **Zero popups**: Your AI judges independent vs hinted passes silently from the conversation.
 - **Safe two-step deletion**: Subtle delete trigger requiring explicit **Yes, delete / No, keep** confirmation (for mistakes, notes, and vocab words).
 
-### 3. Seamless cross-chat handoff, zero truncation
+### 3. Seamless cross-chat handoff, compactly packed
 - Remembers **where you got stuck → what clicked** in a bounded continuity slot so new chats pick up effortlessly.
 - Casual struggles and breakthroughs are captured silently in-turn with zero popups and zero interruption.
-- Atomic line-level prompt packing ensures injected memory is **never sliced mid-sentence** and stays compact forever.
+- Atomic line-level prompt packing packs entries item-by-item within a compact budget (individual fields have length caps to keep memory lean) without breaking section structure.
 
 ### 4. Automatic rolling backups & self-healing
 - Maintains rolling snapshots under `$DSH_HOME/data/dsh-go-study/vault/backups/` (pre-migration backup + up to 5 rolling auto snapshots) and automatically heals corrupted primary JSON files from the latest healthy snapshot.
@@ -47,7 +47,7 @@ Sound familiar?
 
 ## Permissions & local privacy transparency
 
-- **100% local storage, zero third-party upload**: All wordbooks, mistakes, profile memory, handoffs, and rolling backups live strictly on-device under `$DSH_HOME/data/dsh-go-study/vault/`.
+- **On-device storage & model boundary**: All wordbooks, mistakes, profile memory, handoffs, and rolling backups are stored on-device under `$DSH_HOME/data/dsh-go-study/vault/`, with **no plugin-operated backend or third-party servers**. When study mode or AI features (error distillation, mnemonic rewrite, profile consolidation) are used, only the relevant study snippets are sent to the AI model you configured in DSH (which may be a cloud provider).
 - **Why `files` capability is declared**: Used solely for local user-driven features—(1) importing your own Anki (`.colpkg` / `.apkg` / `.anki2`) or delimited wordlists (MoMo, Bubei, Eudic, Shanbay, Baicizhan), and (2) saving full JSON backups or Anki update TSVs to your Downloads folder. Anki inspection is **strictly read-only** and **never reads personal mnemonic fields**.
 - **Zero surprise token burn**: Background auto-archive and idle consolidation default to off in **Errors & Memory → Settings**.
 
